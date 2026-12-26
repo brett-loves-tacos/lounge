@@ -1,9 +1,10 @@
-//! Trakt: what you paused, the next episode of every show you are watching and your watchlist,
-//! whichever service they live on. Trakt knows the title, not the app, so selecting an item
-//! searches for it: Lounge's own search, or the TV's. Sign-in is Trakt's device code, shown on
-//! the plugin's page until it has been entered at auth.trakt.tv/activate. Something marked as
-//! watched in Lounge is added to the history at Trakt, so the next episode comes up.
-use lounge_plugin_sdk::{self as sdk, host, mark, parse_iso8601, t, Action, Deed, HttpRequest, Item, ItemKind, Kind, Manifest, RefreshContext, RowSpec, RowStyle, SettingKind, SettingSpec, Told};
+//! Trakt: what you paused, the next episode of every show you are watching, your watchlist and
+//! recommendations, whichever service they live on. Selecting an item opens it with the app
+//! chosen in settings: Lounge's search, the TV's own search, or an app that accepts external-ID
+//! deep links (Stremio or Nuvio). Sign-in is Trakt's device code, shown on the plugin's page
+//! until it has been entered at auth.trakt.tv/activate. Something marked as watched in Lounge is
+//! added to the history at Trakt, so the next episode comes up.
+use lounge_plugin_sdk::{self as sdk, host, mark, parse_iso8601, t, Action, Deed, HttpRequest, Item, ItemKind, Kind, Manifest, RefreshContext, RowSpec, RowStyle, SettingKind, SettingOption, SettingSpec, Told};
 use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
@@ -34,8 +35,75 @@ const UP_NEXT_SHOWS: usize = 12;
 /// inside the host's 64 fetches a refresh.
 const UP_NEXT_LOOKUPS: usize = 36;
 const WATCHLIST_ITEMS: usize = 24;
+const RECOMMENDED_ITEMS: usize = 24;
+/// Most personal list rows published per refresh (matches the host's MAX_ROWS of 16).
+const MAX_PERSONAL_LISTS: usize = 16;
+/// Most movies and shows fetched from each personal list.
+const PERSONAL_LIST_ITEMS: usize = 24;
+/// Maximum characters kept for a dynamic row heading in Lounge's host.
+const MAX_ROW_TITLE_CHARS: usize = 60;
+const STREMIO_PACKAGE: &str = "com.stremio.one";
+const NUVIO_GITHUB_PACKAGE: &str = "com.nuvio.tv";
+const NUVIO_PLAY_PACKAGE: &str = "com.nuvio.app";
 const WEEK_MS: i64 = 7 * 86_400_000;
 const HOUR_MS: i64 = 3_600_000;
+
+/// Where selecting a Trakt title opens it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OpenWith {
+    /// Lounge's own search across installed apps and plugins.
+    #[default]
+    Search,
+    /// The TV's own global search intent.
+    TvSearch,
+    /// Stremio via `stremio://detail/...` using an IMDb id.
+    Stremio,
+    /// Nuvio (GitHub / APK) via `nuvio://detail/...` using an IMDb or `tmdb:` id.
+    Nuvio,
+    /// Nuvio (Google Play) via `nuvio://detail/...` using an IMDb or `tmdb:` id.
+    NuvioPlay,
+}
+
+impl OpenWith {
+    const ALL: [OpenWith; 5] = [OpenWith::Search, OpenWith::TvSearch, OpenWith::Stremio, OpenWith::Nuvio, OpenWith::NuvioPlay];
+
+    fn chosen() -> OpenWith {
+        OpenWith::of(host::setting("open_with").as_deref(), host::setting("tv_search").as_deref())
+    }
+
+    /// Reads `open_with`, falling back to the legacy `tv_search` toggle when `open_with` is unset.
+    fn of(setting: Option<&str>, legacy_tv_search: Option<&str>) -> OpenWith {
+        match setting.map(str::trim) {
+            Some("search") => OpenWith::Search,
+            Some("tv_search") => OpenWith::TvSearch,
+            Some("stremio") => OpenWith::Stremio,
+            Some("nuvio") => OpenWith::Nuvio,
+            Some("nuvio_play") => OpenWith::NuvioPlay,
+            _ if legacy_tv_search.is_some_and(|v| v == "true") => OpenWith::TvSearch,
+            _ => OpenWith::Search,
+        }
+    }
+
+    fn value(self) -> &'static str {
+        match self {
+            OpenWith::Search => "search",
+            OpenWith::TvSearch => "tv_search",
+            OpenWith::Stremio => "stremio",
+            OpenWith::Nuvio => "nuvio",
+            OpenWith::NuvioPlay => "nuvio_play",
+        }
+    }
+
+    fn label(self) -> String {
+        match self {
+            OpenWith::Search => t!("Lounge search"),
+            OpenWith::TvSearch => t!("TV's own search"),
+            OpenWith::Stremio => "Stremio".into(),
+            OpenWith::Nuvio => "Nuvio".into(),
+            OpenWith::NuvioPlay => t!("Nuvio (Play Store)"),
+        }
+    }
+}
 
 impl sdk::Plugin for Trakt {
     sdk::locales!();
@@ -45,7 +113,7 @@ impl sdk::Plugin for Trakt {
             id: "tv.lounge.trakt".into(),
             name: "Trakt".into(),
             version: env!("CARGO_PKG_VERSION").into(),
-            description: t!("Continue watching, up next and your watchlist from Trakt, across every service."),
+            description: t!("Continue watching, up next, your watchlist, recommendations and personal lists from Trakt, across every service."),
             publisher_name: "Lounge".into(),
             kinds: vec![Kind::Content],
             fetch_hosts: vec!["api.trakt.tv".into(), "*.trakt.tv".into()],
@@ -54,6 +122,7 @@ impl sdk::Plugin for Trakt {
             rows: vec![
                 RowSpec { id: "upnext".into(), title: t!("Up next on Trakt"), style: RowStyle::Landscape },
                 RowSpec { id: "watchlist".into(), title: t!("Watchlist on Trakt"), style: RowStyle::Poster },
+                RowSpec { id: "recommendations".into(), title: t!("Recommended on Trakt"), style: RowStyle::Poster },
             ],
             settings: vec![
                 SettingSpec {
@@ -77,12 +146,48 @@ impl sdk::Plugin for Trakt {
                 SettingSpec { key: "upnext".into(), label: t!("Up next row"), kind: SettingKind::Toggle, required: false, help: Some(t!("The next episode of each show you are part-way through.")), default: Some("true".into()), ..Default::default() },
                 SettingSpec { key: "watchlist".into(), label: t!("Watchlist row"), kind: SettingKind::Toggle, required: false, help: None, default: Some("true".into()), ..Default::default() },
                 SettingSpec {
-                    key: "tv_search".into(),
-                    label: t!("Open with the TV's own search"),
+                    key: "recommendations".into(),
+                    label: t!("Recommendations row"),
                     kind: SettingKind::Toggle,
                     required: false,
-                    help: Some(t!("On, a title opens in the TV's own search, which on Google TV lists where it streams. Off, Lounge searches your apps and plugins for it.")),
-                    default: Some("false".into()),
+                    help: Some(t!("Movies and shows Trakt recommends from what you watch.")),
+                    default: Some("true".into()),
+                    ..Default::default()
+                },
+                SettingSpec {
+                    key: "personal_lists".into(),
+                    label: t!("Personal lists"),
+                    kind: SettingKind::Toggle,
+                    required: false,
+                    help: Some(t!("Show each personal Trakt list as its own row.")),
+                    default: Some("true".into()),
+                    ..Default::default()
+                },
+                SettingSpec {
+                    key: "lists_user".into(),
+                    label: t!("Lists username"),
+                    kind: SettingKind::Text,
+                    required: false,
+                    help: Some(t!("Trakt username or slug whose personal lists to show. Leave blank for your own account.")),
+                    default: None,
+                    ..Default::default()
+                },
+                SettingSpec {
+                    key: "lists_filter".into(),
+                    label: t!("Only these lists"),
+                    kind: SettingKind::List,
+                    required: false,
+                    help: Some(t!("List names or slugs, separated by commas or new lines. Leave blank to show up to 16 lists.")),
+                    default: None,
+                    ..Default::default()
+                },
+                SettingSpec {
+                    key: "open_with".into(),
+                    label: t!("Open with"),
+                    kind: SettingKind::Choice,
+                    options: OpenWith::ALL.into_iter().map(|choice| SettingOption::new(choice.value(), choice.label())).collect(),
+                    default: Some("search".into()),
+                    help: Some(t!("Which app opens a Trakt title. Stremio and Nuvio open the title's page directly; titles without a matching ID fall back to Lounge search.")),
                     ..Default::default()
                 },
             ],
@@ -139,8 +244,8 @@ impl sdk::Plugin for Trakt {
 
     fn refresh(ctx: &RefreshContext) -> Result<Vec<Item>, String> {
         let client = Client::connect(ctx.now_ms)?;
-        let tv_search = host::setting("tv_search").map(|v| v == "true").unwrap_or(false);
-        let open = |title: &str| if tv_search { tv_search_action(title) } else { Action::search(title) };
+        let open_with = OpenWith::chosen();
+        let open = |kind: &str, ids: &Ids, episode: Option<(u32, u32)>, title: &str| open_action(open_with, kind, ids, episode, title);
         let mut items = Vec::new();
 
         let mut playback: Vec<Playback> = client.get_json("/sync/playback?extended=full,images&limit=50")?;
@@ -237,8 +342,69 @@ impl sdk::Plugin for Trakt {
                 }
             }
         }
+        let mut recommended = 0;
+        if host::setting("recommendations").map(|v| v != "false").unwrap_or(true) {
+            let recommendations = || -> Result<(Vec<Media>, Vec<Media>), String> {
+                let movies: Vec<Media> = client.get_json(&format!("/recommendations/movies?extended=images&limit={RECOMMENDED_ITEMS}"))?;
+                let shows: Vec<Media> = client.get_json(&format!("/recommendations/shows?extended=images&limit={RECOMMENDED_ITEMS}"))?;
+                Ok((movies, shows))
+            };
+            let (movies, shows) = match recommendations() {
+                Ok(found) => found,
+                // What is already gathered is worth more than recommendations that did not come.
+                Err(e) if !items.is_empty() => {
+                    sdk::warn!("recommendations: {e}");
+                    (Vec::new(), Vec::new())
+                }
+                Err(e) => return Err(e),
+            };
+            for (i, (kind, media)) in interleave_recommendations(movies, shows).into_iter().take(RECOMMENDED_ITEMS).enumerate() {
+                if let Some(item) = recommended_item(kind, &media, (RECOMMENDED_ITEMS - i) as i32, &open) {
+                    items.push(item);
+                    recommended += 1;
+                }
+            }
+        }
+        let mut personal_rows = 0;
+        let mut personal_items = 0;
+        if host::setting("personal_lists").map(|v| v != "false").unwrap_or(true) {
+            let user = lists_user(host::setting("lists_user").as_deref());
+            let encoded_user = sdk::url_encode(&user);
+            let lists = match client.get_json::<Vec<PersonalList>>(&format!("/users/{encoded_user}/lists?sort_how=asc")) {
+                Ok(lists) => lists,
+                // What is already gathered is worth more than personal lists that did not come.
+                Err(e) if !items.is_empty() => {
+                    sdk::warn!("personal lists: {e}");
+                    Vec::new()
+                }
+                Err(e) => return Err(e),
+            };
+            let wanted = parse_lists_filter(host::setting("lists_filter").as_deref());
+            for list in filter_personal_lists(lists, &wanted).into_iter().take(MAX_PERSONAL_LISTS) {
+                let entries: Vec<Listed> = match client.get_json(&format!("/users/{encoded_user}/lists/{}/items/movies,shows?extended=images&page=1&limit={PERSONAL_LIST_ITEMS}", list.ids.trakt)) {
+                    Ok(entries) => entries,
+                    Err(e) if e == host::BUDGET_SPENT || e == sdk::tr(SIGNED_OUT) || e == sdk::tr(PAUSE) => break,
+                    Err(e) => {
+                        sdk::warn!("list {}: {e}", list.name);
+                        continue;
+                    }
+                };
+                let count = entries.len();
+                let list_items: Vec<Item> = entries
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, l)| personal_list_item(list.ids.trakt, l, now, (count - i) as i32, &open))
+                    .collect();
+                if !list_items.is_empty() {
+                    items.push(Item::new_row(personal_list_row_id(&list), personal_list_title(&list.name)).styled(RowStyle::Poster));
+                    personal_items += list_items.len();
+                    personal_rows += 1;
+                    items.extend(list_items);
+                }
+            }
+        }
         sdk::dedup_ids(&mut items);
-        sdk::info!("{paused} paused, {up_next} up next, {listed} on the watchlist");
+        sdk::info!("{paused} paused, {up_next} up next, {listed} on the watchlist, {recommended} recommended, {personal_items} in {personal_rows} personal lists");
         Ok(items)
     }
 }
@@ -635,6 +801,10 @@ pub struct Ids {
     pub trakt: u64,
     #[serde(default)]
     pub slug: Option<String>,
+    #[serde(default)]
+    pub imdb: Option<String>,
+    #[serde(default)]
+    pub tmdb: Option<u64>,
 }
 
 #[derive(Deserialize, Default, Clone, Debug)]
@@ -763,13 +933,116 @@ pub struct Listed {
     pub show: Option<Media>,
 }
 
+#[derive(Deserialize, Default, Clone, Debug)]
+pub struct PersonalList {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub item_count: Option<u32>,
+    #[serde(default)]
+    pub ids: Ids,
+}
+
 /// The TV's own search for a title: the intent its global search provider answers. A space
 /// goes as `%20`, since `Intent.parseUri` does not read `+` as one.
 pub fn tv_search_action(title: &str) -> Action {
     Action { view: Some(format!("intent:#Intent;action=android.search.action.GLOBAL_SEARCH;S.query={};end", sdk::url_encode(title))), ..Default::default() }
 }
 
-pub fn resume_item(p: &Playback, open: &dyn Fn(&str) -> Action) -> Option<Item> {
+/// Opens the title's page in Stremio using its IMDb id; episodes jump straight to their video.
+pub fn stremio_action(kind: &str, ids: &Ids, episode: Option<(u32, u32)>, title: &str) -> Option<Action> {
+    let imdb = ids.imdb.as_deref().map(str::trim).filter(|id| !id.is_empty())?;
+    let stremio_kind = if kind == "show" || kind == "episode" { "series" } else { "movie" };
+    let mut path = format!("/detail/{stremio_kind}/{}", encode_component(imdb));
+    if stremio_kind == "series"
+        && let Some((season, number)) = episode
+    {
+        path.push('/');
+        path.push_str(&encode_component(&format!("{imdb}:{season}:{number}")));
+    }
+    Some(Action {
+        view: Some(format!("intent://{path}#Intent;scheme=stremio;package={STREMIO_PACKAGE};end")),
+        fallback_launch: Some(STREMIO_PACKAGE.into()),
+        title: Some(title.to_string()),
+        ..Default::default()
+    })
+}
+
+/// Opens the title's page in Nuvio using its IMDb id or `tmdb:` id.
+pub fn nuvio_action(kind: &str, ids: &Ids, title: &str, package: &str) -> Option<Action> {
+    let external_id = ids
+        .imdb
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .or_else(|| ids.tmdb.filter(|&id| id > 0).map(|id| format!("tmdb:{id}")))?;
+    let nuvio_kind = if kind == "show" || kind == "episode" { "series" } else { "movie" };
+    Some(Action {
+        view: Some(format!("nuvio://detail/{nuvio_kind}/{}", encode_segment(&external_id))),
+        fallback_launch: Some(package.to_string()),
+        title: Some(title.to_string()),
+        ..Default::default()
+    })
+}
+
+/// Builds the click action for the selected `open_with` app, falling back to Lounge search
+/// when the title lacks the external id that app requires.
+pub fn open_action(open_with: OpenWith, kind: &str, ids: &Ids, episode: Option<(u32, u32)>, title: &str) -> Action {
+    match open_with {
+        OpenWith::Search => Action::search(title),
+        OpenWith::TvSearch => tv_search_action(title),
+        OpenWith::Stremio => stremio_action(kind, ids, episode, title).unwrap_or_else(|| Action::search(title)),
+        OpenWith::Nuvio => nuvio_action(kind, ids, title, NUVIO_GITHUB_PACKAGE).unwrap_or_else(|| Action::search(title)),
+        OpenWith::NuvioPlay => nuvio_action(kind, ids, title, NUVIO_PLAY_PACKAGE).unwrap_or_else(|| Action::search(title)),
+    }
+}
+
+/// Percent-encodes as a URI component, as Stremio does for the ids in its links.
+fn encode_component(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// Percent-encodes a path segment, leaving the colon of a `tmdb:` id readable for Nuvio.
+fn encode_segment(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b':' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// Alternates movie and show recommendations so both appear near the front of the row.
+fn interleave_recommendations(movies: Vec<Media>, shows: Vec<Media>) -> Vec<(&'static str, Media)> {
+    let mut movies = movies.into_iter().filter(|m| !m.title.trim().is_empty());
+    let mut shows = shows.into_iter().filter(|s| !s.title.trim().is_empty());
+    let mut out = Vec::new();
+    loop {
+        let before = out.len();
+        if let Some(m) = movies.next() {
+            out.push(("movie", m));
+        }
+        if let Some(s) = shows.next() {
+            out.push(("show", s));
+        }
+        if out.len() == before {
+            break;
+        }
+    }
+    out
+}
+
+pub fn resume_item(p: &Playback, open: &dyn Fn(&str, &Ids, Option<(u32, u32)>, &str) -> Action) -> Option<Item> {
     let paused = p.paused_at.as_deref().and_then(parse_iso8601);
     let progress = (p.progress / 100.0).clamp(0.0, 1.0);
     let item = match p.kind.as_str() {
@@ -784,7 +1057,7 @@ pub fn resume_item(p: &Playback, open: &dyn Fn(&str) -> Action) -> Option<Item> 
                 duration_ms: m.runtime.map(|r| i64::from(r) * 60_000),
                 poster: m.images.poster(),
                 thumbnail: m.images.wide(),
-                action: open(&m.title),
+                action: open("movie", &m.ids, None, &m.title),
                 ..Default::default()
             }
         }
@@ -801,7 +1074,7 @@ pub fn resume_item(p: &Playback, open: &dyn Fn(&str) -> Action) -> Option<Item> 
                 duration_ms: e.runtime.or(s.runtime).map(|r| i64::from(r) * 60_000),
                 poster: s.images.poster(),
                 thumbnail: e.images.wide().or_else(|| s.images.wide()),
-                action: open(&s.title),
+                action: open("episode", &s.ids, Some((e.season, e.number)), &s.title),
                 ..Default::default()
             }
         }
@@ -818,7 +1091,7 @@ pub fn resume_item(p: &Playback, open: &dyn Fn(&str) -> Action) -> Option<Item> 
     })
 }
 
-pub fn up_next_item(w: &Watched, next: Option<&Episode>, weight: i32, open: &dyn Fn(&str) -> Action) -> Option<Item> {
+pub fn up_next_item(w: &Watched, next: Option<&Episode>, weight: i32, open: &dyn Fn(&str, &Ids, Option<(u32, u32)>, &str) -> Action) -> Option<Item> {
     let e = next?;
     if w.show.title.trim().is_empty() {
         return None;
@@ -836,12 +1109,12 @@ pub fn up_next_item(w: &Watched, next: Option<&Episode>, weight: i32, open: &dyn
         thumbnail: e.images.wide().or_else(|| w.show.images.wide()),
         row: Some("upnext".into()),
         weight,
-        action: open(&w.show.title),
+        action: open("episode", &w.show.ids, Some((e.season, e.number)), &w.show.title),
         ..Default::default()
     })
 }
 
-pub fn watchlist_item(l: &Listed, now_ms: i64, weight: i32, open: &dyn Fn(&str) -> Action) -> Option<Item> {
+pub fn watchlist_item(l: &Listed, now_ms: i64, weight: i32, open: &dyn Fn(&str, &Ids, Option<(u32, u32)>, &str) -> Action) -> Option<Item> {
     let m = match l.kind.as_str() {
         "movie" => l.movie.as_ref()?,
         "show" => l.show.as_ref()?,
@@ -863,7 +1136,121 @@ pub fn watchlist_item(l: &Listed, now_ms: i64, weight: i32, open: &dyn Fn(&str) 
         thumbnail: m.images.wide(),
         row: Some("watchlist".into()),
         weight,
-        action: open(&m.title),
+        action: open(&l.kind, &m.ids, None, &m.title),
+        ..Default::default()
+    })
+}
+
+pub fn recommended_item(kind: &str, m: &Media, weight: i32, open: &dyn Fn(&str, &Ids, Option<(u32, u32)>, &str) -> Action) -> Option<Item> {
+    if !matches!(kind, "movie" | "show") || m.title.trim().is_empty() {
+        return None;
+    }
+    Some(Item {
+        id: format!("rec:{kind}:{}", m.ids.trakt),
+        kind: ItemKind::Program,
+        title: m.title.clone(),
+        subtitle: m.year.map(|y| y.to_string()),
+        year: m.year.map(|y| y as i32),
+        poster: m.images.poster(),
+        thumbnail: m.images.wide(),
+        row: Some("recommendations".into()),
+        weight,
+        action: open(kind, &m.ids, None, &m.title),
+        ..Default::default()
+    })
+}
+
+/// Normalizes the optional `lists_user` setting, defaulting to `"me"` when blank.
+pub fn lists_user(setting: Option<&str>) -> String {
+    let trimmed = setting.map(str::trim).unwrap_or_default();
+    let cleaned = trimmed.strip_prefix('@').unwrap_or(trimmed).trim();
+    if cleaned.is_empty() { "me".into() } else { cleaned.into() }
+}
+
+/// Parses `lists_filter` entries separated by commas, semicolons or new lines (keeping spaces in names).
+pub fn parse_lists_filter(setting: Option<&str>) -> Vec<String> {
+    setting
+        .unwrap_or_default()
+        .split([',', ';', '\n', '\r'])
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn list_matches_filter(list: &PersonalList, wanted: &str) -> bool {
+    let target = wanted.trim();
+    if target.is_empty() {
+        return false;
+    }
+    list.name.trim().eq_ignore_ascii_case(target)
+        || list.ids.slug.as_deref().is_some_and(|slug| slug.trim().eq_ignore_ascii_case(target))
+        || list.ids.trakt.to_string() == target
+}
+
+/// Keeps valid non-empty personal lists in Trakt's returned order, filtered when `wanted` is non-empty.
+pub fn filter_personal_lists(lists: Vec<PersonalList>, wanted: &[String]) -> Vec<PersonalList> {
+    let valid: Vec<PersonalList> = lists.into_iter().filter(|l| l.ids.trakt > 0 && !l.name.trim().is_empty()).collect();
+    if !wanted.is_empty() {
+        let missing: Vec<&str> = wanted
+            .iter()
+            .map(String::as_str)
+            .filter(|w| !valid.iter().any(|l| list_matches_filter(l, w)))
+            .collect();
+        if !missing.is_empty() {
+            sdk::warn!("no personal Trakt list matched {}", missing.join(", "));
+        }
+    }
+    valid
+        .into_iter()
+        .filter(|l| wanted.is_empty() || wanted.iter().any(|w| list_matches_filter(l, w)))
+        .filter(|l| l.item_count != Some(0))
+        .collect()
+}
+
+/// Stable dynamic row id for a Trakt personal list (ASCII, well under the host's 64-byte limit).
+pub fn personal_list_row_id(list: &PersonalList) -> String {
+    format!("plist:{}", list.ids.trakt)
+}
+
+/// Formats a personal list row heading as `"{list} on Trakt"`, shortening long names so the suffix survives.
+pub fn personal_list_title(name: &str) -> String {
+    let name = name.trim();
+    // Translators: the heading of a row for one personal Trakt list. {list} is the list's name.
+    let overhead = t!("{list} on Trakt", list = "").chars().count();
+    let max_name = MAX_ROW_TITLE_CHARS.saturating_sub(overhead);
+    let short: String = if max_name > 0 && name.chars().count() > max_name {
+        name.chars().take(max_name - 1).chain(['…']).collect()
+    } else {
+        name.to_string()
+    };
+    // Translators: the heading of a row for one personal Trakt list. {list} is the list's name.
+    t!("{list} on Trakt", list = short)
+}
+
+pub fn personal_list_item(list_id: u64, l: &Listed, now_ms: i64, weight: i32, open: &dyn Fn(&str, &Ids, Option<(u32, u32)>, &str) -> Action) -> Option<Item> {
+    let m = match l.kind.as_str() {
+        "movie" => l.movie.as_ref()?,
+        "show" => l.show.as_ref()?,
+        _ => return None,
+    };
+    if m.title.trim().is_empty() {
+        return None;
+    }
+    let listed = l.listed_at.as_deref().and_then(parse_iso8601);
+    Some(Item {
+        id: format!("plist:{list_id}:{}:{}", l.kind, m.ids.trakt),
+        kind: ItemKind::Program,
+        title: m.title.clone(),
+        subtitle: m.year.map(|y| y.to_string()),
+        year: m.year.map(|y| y as i32),
+        added_ms: listed,
+        is_new: listed.is_some_and(|t| now_ms - t < WEEK_MS),
+        poster: m.images.poster(),
+        thumbnail: m.images.wide(),
+        row: Some(format!("plist:{list_id}")),
+        weight,
+        action: open(&l.kind, &m.ids, None, &m.title),
         ..Default::default()
     })
 }

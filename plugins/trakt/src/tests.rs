@@ -14,7 +14,7 @@ const PLAYBACK: &str = r#"[
 #[test]
 fn paused_playback_becomes_resume_points() {
     let list: Vec<Playback> = serde_json::from_str(PLAYBACK).unwrap();
-    let open = |t: &str| Action::search(t);
+    let open = |_: &str, _: &Ids, _: Option<(u32, u32)>, t: &str| Action::search(t);
     let items: Vec<Item> = list.iter().filter_map(|p| resume_item(p, &open)).collect();
     assert_eq!(items.len(), 2);
     let movie = &items[0];
@@ -38,7 +38,7 @@ fn paused_playback_becomes_resume_points() {
 fn the_next_episode_and_the_watchlist_fill_their_rows() {
     let w: Watched = serde_json::from_str(r#"{"plays": 56, "last_watched_at": "2026-10-19T09:00:00.000Z", "show": {"title": "Severance", "year": 2022, "ids": {"trakt": 7}, "images": {"fanart": ["walter.trakt.tv/f.jpg"]}}}"#).unwrap();
     let p: Progress = serde_json::from_str(r#"{"aired": 19, "completed": 12, "next_episode": {"season": 2, "number": 3, "title": "Who Is Alive?", "ids": {"trakt": 9}}}"#).unwrap();
-    let open = |t: &str| tv_search_action(t);
+    let open = |_: &str, _: &Ids, _: Option<(u32, u32)>, t: &str| tv_search_action(t);
     let item = up_next_item(&w, p.next_episode.as_ref(), 5, &open).unwrap();
     assert_eq!(item.row.as_deref(), Some("upnext"));
     assert_eq!(item.subtitle.as_deref(), Some("Who Is Alive?"));
@@ -89,7 +89,7 @@ fn what_is_up_next_comes_in_one_request_and_show_by_show_where_trakt_will_not_li
     let listed = format!("{API}/sync/progress/up_next?extended=images&page=1&limit=36&sort_by=activity&sort_how=desc");
     let playback = format!("{API}/sync/playback?extended=full,images&limit=50");
     let serve = |tv: &sdk::testing::Host| {
-        tv.set("watchlist", "false");
+        tv.set("watchlist", "false").set("recommendations", "false").set("personal_lists", "false");
         // The second episode of show 8 is paused part-way, so it is among the things to continue.
         tv.answer(&playback, r#"[{"id":1,"progress":40.0,"paused_at":"2026-10-19T09:00:00.000Z","type":"episode","episode":{"season":1,"number":2,"title":"Paused","ids":{"trakt":82}},"show":{"title":"Half","ids":{"trakt":8}}}]"#);
     };
@@ -163,7 +163,7 @@ fn word(what: Deed, item: &str) -> Told {
 #[test]
 fn a_mark_is_added_to_the_history_and_its_pause_cleared_at_the_next_refresh() {
     let tv = signed_in();
-    tv.set("upnext", "false").set("watchlist", "false");
+    tv.set("upnext", "false").set("watchlist", "false").set("recommendations", "false").set("personal_lists", "false");
     tv.answer(&format!("{API}/sync/playback?extended=full,images&limit=50"), PLAYBACK);
     let shown = Trakt::refresh(&RefreshContext { now_ms: 1_000, ..Default::default() }).unwrap();
     assert_eq!(shown.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["resume:movie:100", "resume:episode:555"]);
@@ -192,7 +192,7 @@ fn a_mark_is_added_to_the_history_and_its_pause_cleared_at_the_next_refresh() {
 #[test]
 fn only_the_newest_of_the_watchlist_is_asked_for() {
     let tv = signed_in();
-    tv.set("upnext", "false");
+    tv.set("upnext", "false").set("recommendations", "false").set("personal_lists", "false");
     tv.answer(&format!("{API}/sync/playback?extended=full,images&limit=50"), "[]");
     tv.answer(
         &format!("{API}/sync/watchlist/movies/added/desc?extended=images&page=1&limit=24"),
@@ -233,7 +233,7 @@ fn a_mark_that_cannot_be_passed_on_says_why_and_leaves_the_sign_in_alone() {
 #[test]
 fn only_so_many_cleared_pauses_are_remembered_and_a_new_pause_of_the_same_thing_is_kept() {
     let tv = signed_in();
-    tv.set("upnext", "false").set("watchlist", "false");
+    tv.set("upnext", "false").set("watchlist", "false").set("recommendations", "false").set("personal_lists", "false");
     let earlier: Vec<u64> = (101..=100 + CLEARED_KEPT as u64).collect();
     tv.keep(CLEARED_KEY, serde_json::to_string(&earlier).unwrap());
     // Pauses as the version before kept them, one number for each item.
@@ -260,7 +260,7 @@ fn only_so_many_cleared_pauses_are_remembered_and_a_new_pause_of_the_same_thing_
 #[test]
 fn cleared_pauses_take_turns_so_one_that_keeps_failing_holds_up_none() {
     let tv = signed_in();
-    tv.set("upnext", "false").set("watchlist", "false");
+    tv.set("upnext", "false").set("watchlist", "false").set("recommendations", "false").set("personal_lists", "false");
     tv.answer(&format!("{API}/sync/playback?extended=full,images&limit=50"), PLAYBACK);
     tv.keep(CLEARED_KEY, "[13,14]");
     tv.answer_with("DELETE", &format!("{API}/sync/playback/13"), answer(500, ""));
@@ -276,7 +276,7 @@ fn cleared_pauses_take_turns_so_one_that_keeps_failing_holds_up_none() {
 #[test]
 fn a_mark_clears_every_pause_of_the_thing() {
     let tv = signed_in();
-    tv.set("upnext", "false").set("watchlist", "false");
+    tv.set("upnext", "false").set("watchlist", "false").set("recommendations", "false").set("personal_lists", "false");
     // Trakt lists two pauses of the same episode.
     let twice = PLAYBACK.replacen(r#"{"progress": 10, "type": "podcast"}"#, r#"{"progress": 30, "paused_at": "2026-10-19T20:00:00.000Z", "id": 16, "type": "episode", "episode": {"season": 2, "number": 4, "ids": {"trakt": 555}}, "show": {"title": "The Bear", "year": 2022, "ids": {"trakt": 1390}}}"#, 1);
     tv.answer(&format!("{API}/sync/playback?extended=full,images&limit=50"), &twice);
@@ -337,7 +337,7 @@ fn a_client_secret_trakt_refuses_is_said_and_the_code_still_works_once_it_is_rig
     const REFUSED: &str = r#"{"error":"invalid_client","error_description":"client not found"}"#;
     let poll = format!("{AUTH}/oauth/device/token");
     let tv = sdk::testing::Host::of::<Trakt>();
-    tv.set("client_id", "id").set("client_secret", "wrong").set("upnext", "false").set("watchlist", "false").at(10_000);
+    tv.set("client_id", "id").set("client_secret", "wrong").set("upnext", "false").set("watchlist", "false").set("recommendations", "false").set("personal_lists", "false").at(10_000);
     tv.keep(DEVICE_KEY, CODE);
     let refresh = |now_ms: i64| Trakt::refresh(&RefreshContext { now_ms, ..Default::default() });
     tv.answer_with("POST", &poll, answer(401, REFUSED));
@@ -400,7 +400,7 @@ const SIGNED_IN: &str = r#"{"access_token":"new","token_type":"bearer","expires_
 #[test]
 fn an_app_without_a_client_secret_signs_in_and_renews() {
     let tv = sdk::testing::Host::of::<Trakt>();
-    tv.set("client_id", "id").set("upnext", "false").set("watchlist", "false").at(1_000);
+    tv.set("client_id", "id").set("upnext", "false").set("watchlist", "false").set("recommendations", "false").set("personal_lists", "false").at(1_000);
     tv.answer_with("POST", &format!("{AUTH}/oauth/device/code"), answer(200, r#"{"device_code":"dev","user_code":"A1B2C3D4","verification_url":"https://auth.trakt.tv/activate","expires_in":600,"interval":6}"#));
     let refresh = |now_ms: i64| Trakt::refresh(&RefreshContext { now_ms, ..Default::default() });
     assert!(refresh(1_000).unwrap_err().contains("A1B2C3D4"));
@@ -430,7 +430,7 @@ fn an_app_without_a_client_secret_signs_in_and_renews() {
 #[test]
 fn an_older_app_still_sends_its_client_secret() {
     let tv = signed_in();
-    tv.set("upnext", "false").set("watchlist", "false");
+    tv.set("upnext", "false").set("watchlist", "false").set("recommendations", "false").set("personal_lists", "false");
     tv.keep(TOKEN_KEY, r#"{"access":"tok","refresh":"r","expires_ms":0,"lifetime_ms":100}"#);
     tv.answer_with("POST", &format!("{AUTH}/oauth/token"), answer(200, SIGNED_IN));
     tv.answer_with("POST", &format!("{AUTH}/oauth/token"), answer(400, r#"{"error":"invalid_grant","error_description":"session not found"}"#));
@@ -488,4 +488,230 @@ fn signed_out_it_asks_for_a_code_again_and_keeps_nothing_of_the_old_account() {
     assert_eq!(tv.requests().len(), 1);
     assert!(!tv.requests()[0].headers.contains_key("Authorization"));
     assert!(tv.kept(DEVICE_KEY).is_some() && tv.kept(TOKEN_KEY).is_none());
+}
+
+#[test]
+fn the_open_with_setting_lists_all_external_id_apps_and_keeps_legacy_tv_search() {
+    let manifest = Trakt::manifest();
+    let choice = manifest.settings.iter().find(|s| s.key == "open_with").unwrap();
+    let values: Vec<&str> = choice.options.iter().map(|o| o.value.as_str()).collect();
+    assert_eq!(values, ["search", "tv_search", "stremio", "nuvio", "nuvio_play"]);
+    assert_eq!(choice.default.as_deref(), Some("search"));
+    assert!(choice.options.iter().all(|o| o.label.chars().count() <= sdk::MAX_OPTION_CHARS));
+    assert!(manifest.rows.iter().any(|r| r.id == "recommendations" && r.style == RowStyle::Poster));
+
+    assert_eq!(OpenWith::of(None, None), OpenWith::Search);
+    assert_eq!(OpenWith::of(None, Some("true")), OpenWith::TvSearch);
+    assert_eq!(OpenWith::of(Some("stremio"), Some("true")), OpenWith::Stremio);
+    assert_eq!(OpenWith::of(Some("nuvio"), None), OpenWith::Nuvio);
+    assert_eq!(OpenWith::of(Some("nuvio_play"), None), OpenWith::NuvioPlay);
+    assert_eq!(OpenWith::of(Some("search"), Some("true")), OpenWith::Search);
+}
+
+#[test]
+fn external_id_actions_target_stremio_and_nuvio_and_fall_back_to_search() {
+    let both = Ids { trakt: 1, slug: None, imdb: Some("tt0816692".into()), tmdb: Some(157336) };
+    let tmdb_only = Ids { trakt: 2, slug: None, imdb: None, tmdb: Some(1396) };
+    let none = Ids { trakt: 3, slug: None, imdb: Some(" ".into()), tmdb: Some(0) };
+
+    let stremio_movie = open_action(OpenWith::Stremio, "movie", &both, None, "Interstellar");
+    assert_eq!(stremio_movie.view.as_deref(), Some("intent:///detail/movie/tt0816692#Intent;scheme=stremio;package=com.stremio.one;end"));
+    assert_eq!(stremio_movie.fallback_launch.as_deref(), Some("com.stremio.one"));
+
+    let stremio_ep = open_action(OpenWith::Stremio, "episode", &both, Some((2, 4)), "Show");
+    assert_eq!(stremio_ep.view.as_deref(), Some("intent:///detail/series/tt0816692/tt0816692%3A2%3A4#Intent;scheme=stremio;package=com.stremio.one;end"));
+
+    let stremio_missing = open_action(OpenWith::Stremio, "show", &tmdb_only, None, "Breaking Bad");
+    assert_eq!(stremio_missing.search.as_deref(), Some("Breaking Bad"));
+
+    let nuvio_imdb = open_action(OpenWith::Nuvio, "movie", &both, None, "Interstellar");
+    assert_eq!(nuvio_imdb.view.as_deref(), Some("nuvio://detail/movie/tt0816692"));
+    assert_eq!(nuvio_imdb.fallback_launch.as_deref(), Some("com.nuvio.tv"));
+
+    let nuvio_tmdb = open_action(OpenWith::NuvioPlay, "show", &tmdb_only, None, "Breaking Bad");
+    assert_eq!(nuvio_tmdb.view.as_deref(), Some("nuvio://detail/series/tmdb:1396"));
+    assert_eq!(nuvio_tmdb.fallback_launch.as_deref(), Some("com.nuvio.app"));
+
+    let nuvio_missing = open_action(OpenWith::Nuvio, "movie", &none, None, "Unknown");
+    assert_eq!(nuvio_missing.search.as_deref(), Some("Unknown"));
+}
+
+#[test]
+fn recommendations_interleave_movies_and_shows_and_use_the_chosen_app() {
+    let tv = signed_in();
+    tv.set("upnext", "false").set("watchlist", "false").set("personal_lists", "false").set("open_with", "nuvio");
+    tv.answer(&format!("{API}/sync/playback?extended=full,images&limit=50"), "[]");
+    tv.answer(
+        &format!("{API}/recommendations/movies?extended=images&limit=24"),
+        r#"[
+            {"title": "Interstellar", "year": 2014, "ids": {"trakt": 10, "imdb": "tt0816692", "tmdb": 157336}, "images": {"poster": ["walter.trakt.tv/m1.jpg"]}},
+            {"title": "Inception", "year": 2010, "ids": {"trakt": 11, "tmdb": 27205}}
+        ]"#,
+    );
+    tv.answer(
+        &format!("{API}/recommendations/shows?extended=images&limit=24"),
+        r#"[
+            {"title": "Severance", "year": 2022, "ids": {"trakt": 20, "imdb": "tt11280740"}}
+        ]"#,
+    );
+    let shown = Trakt::refresh(&RefreshContext { now_ms: 1_000, ..Default::default() }).unwrap();
+    assert_eq!(shown.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["rec:movie:10", "rec:show:20", "rec:movie:11"]);
+    assert!(shown.iter().all(|item| item.row.as_deref() == Some("recommendations")));
+    assert_eq!(shown[0].poster.as_deref(), Some("https://walter.trakt.tv/m1.jpg"));
+    assert_eq!(shown[0].action.view.as_deref(), Some("nuvio://detail/movie/tt0816692"));
+    assert_eq!(shown[1].action.view.as_deref(), Some("nuvio://detail/series/tt11280740"));
+    assert_eq!(shown[2].action.view.as_deref(), Some("nuvio://detail/movie/tmdb:27205"));
+    assert!(shown[0].weight > shown[1].weight && shown[1].weight > shown[2].weight);
+}
+
+#[test]
+fn personal_lists_settings_and_user_normalization() {
+    let manifest = Trakt::manifest();
+    let toggle = manifest.settings.iter().find(|s| s.key == "personal_lists").unwrap();
+    assert_eq!(toggle.kind, SettingKind::Toggle);
+    assert_eq!(toggle.default.as_deref(), Some("true"));
+
+    let user = manifest.settings.iter().find(|s| s.key == "lists_user").unwrap();
+    assert_eq!(user.kind, SettingKind::Text);
+    assert!(!user.required);
+
+    let filter = manifest.settings.iter().find(|s| s.key == "lists_filter").unwrap();
+    assert_eq!(filter.kind, SettingKind::List);
+    assert!(!filter.required);
+
+    assert_eq!(lists_user(None), "me");
+    assert_eq!(lists_user(Some("")), "me");
+    assert_eq!(lists_user(Some("   ")), "me");
+    assert_eq!(lists_user(Some("@")), "me");
+    assert_eq!(lists_user(Some(" @alice ")), "alice");
+    assert_eq!(lists_user(Some("alice-slug")), "alice-slug");
+}
+
+#[test]
+fn personal_list_filtering_and_title_truncation() {
+    let parsed = parse_lists_filter(Some(" Comfort Movies , sci-fi-queue\n42;  "));
+    assert_eq!(parsed, ["Comfort Movies", "sci-fi-queue", "42"]);
+    assert!(parse_lists_filter(None).is_empty());
+
+    let lists = vec![
+        PersonalList { name: "Comfort Movies".into(), item_count: Some(5), ids: Ids { trakt: 1, slug: Some("comfort-movies".into()), ..Default::default() } },
+        PersonalList { name: "Empty List".into(), item_count: Some(0), ids: Ids { trakt: 2, slug: Some("empty-list".into()), ..Default::default() } },
+        PersonalList { name: "Sci-Fi Queue".into(), item_count: None, ids: Ids { trakt: 3, slug: Some("sci-fi-queue".into()), ..Default::default() } },
+        PersonalList { name: "No ID".into(), item_count: Some(3), ids: Ids { trakt: 0, slug: Some("no-id".into()), ..Default::default() } },
+        PersonalList { name: "By ID".into(), item_count: Some(4), ids: Ids { trakt: 42, slug: Some("by-id".into()), ..Default::default() } },
+        PersonalList { name: "Other".into(), item_count: Some(2), ids: Ids { trakt: 9, slug: Some("other".into()), ..Default::default() } },
+    ];
+
+    let unfiltered = filter_personal_lists(lists.clone(), &[]);
+    assert_eq!(unfiltered.iter().map(|l| l.ids.trakt).collect::<Vec<_>>(), [1, 3, 42, 9]);
+
+    let wanted = parse_lists_filter(Some("comfort movies, SCI-FI-QUEUE, 42, missing-list"));
+    let filtered = filter_personal_lists(lists, &wanted);
+    assert_eq!(filtered.iter().map(|l| l.ids.trakt).collect::<Vec<_>>(), [1, 3, 42]);
+
+    assert_eq!(personal_list_title("Comfort Movies"), "Comfort Movies on Trakt");
+    let very_long = "A".repeat(80);
+    let heading = personal_list_title(&very_long);
+    assert!(heading.ends_with(" on Trakt"), "{heading}");
+    assert!(heading.contains('…'), "{heading}");
+    assert!(heading.chars().count() <= MAX_ROW_TITLE_CHARS, "{heading} ({})", heading.chars().count());
+}
+
+#[test]
+fn personal_lists_publish_dynamic_rows_and_do_not_collide_with_watchlist() {
+    let tv = signed_in();
+    tv.set("upnext", "false").set("recommendations", "false").set("open_with", "nuvio");
+    tv.answer(&format!("{API}/sync/playback?extended=full,images&limit=50"), "[]");
+    tv.answer(
+        &format!("{API}/sync/watchlist/movies/added/desc?extended=images&page=1&limit=24"),
+        r#"[{"listed_at": "2026-10-21T10:00:00.000Z", "type": "movie", "movie": {"title": "Interstellar", "year": 2014, "ids": {"trakt": 10, "imdb": "tt0816692"}}}]"#,
+    );
+    tv.answer(&format!("{API}/sync/watchlist/shows/added/desc?extended=images&page=1&limit=24"), "[]");
+    tv.answer(
+        &format!("{API}/users/me/lists?sort_how=asc"),
+        r#"[
+            {"name": "Favorites", "item_count": 2, "ids": {"trakt": 101, "slug": "favorites"}},
+            {"name": "Empty Known", "item_count": 0, "ids": {"trakt": 102, "slug": "empty-known"}},
+            {"name": "Only People", "item_count": 1, "ids": {"trakt": 103, "slug": "only-people"}}
+        ]"#,
+    );
+    tv.answer(
+        &format!("{API}/users/me/lists/101/items/movies,shows?extended=images&page=1&limit=24"),
+        r#"[
+            {"listed_at": "2026-10-22T10:00:00.000Z", "type": "movie", "movie": {"title": "Interstellar", "year": 2014, "ids": {"trakt": 10, "imdb": "tt0816692"}, "images": {"poster": ["walter.trakt.tv/p1.jpg"]}}},
+            {"listed_at": "2026-10-20T10:00:00.000Z", "type": "show", "show": {"title": "Severance", "year": 2022, "ids": {"trakt": 20, "imdb": "tt11280740"}}}
+        ]"#,
+    );
+    tv.answer(&format!("{API}/users/me/lists/103/items/movies,shows?extended=images&page=1&limit=24"), "[]");
+
+    let shown = Trakt::refresh(&RefreshContext { now_ms: parse_iso8601("2026-10-23T00:00:00Z").unwrap(), ..Default::default() }).unwrap();
+
+    // Dynamic row exists only for the non-empty list.
+    let rows: Vec<&Item> = shown.iter().filter(|it| it.kind == ItemKind::Row).collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "plist:101");
+    assert_eq!(rows[0].title, "Favorites on Trakt");
+    assert_eq!(rows[0].row_style, Some(RowStyle::Poster));
+
+    // Interstellar stays in both the watchlist and the personal list.
+    let watchlist_item = shown.iter().find(|it| it.id == "list:movie:10").unwrap();
+    assert_eq!(watchlist_item.row.as_deref(), Some("watchlist"));
+
+    let plist_items: Vec<&Item> = shown.iter().filter(|it| it.kind != ItemKind::Row && it.row.as_deref() == Some("plist:101")).collect();
+    assert_eq!(plist_items.iter().map(|it| it.id.as_str()).collect::<Vec<_>>(), ["plist:101:movie:10", "plist:101:show:20"]);
+    assert!(plist_items[0].weight > plist_items[1].weight);
+    assert!(plist_items[0].is_new);
+    assert_eq!(plist_items[0].poster.as_deref(), Some("https://walter.trakt.tv/p1.jpg"));
+    assert_eq!(plist_items[0].action.view.as_deref(), Some("nuvio://detail/movie/tt0816692"));
+    assert_eq!(plist_items[1].action.view.as_deref(), Some("nuvio://detail/series/tt11280740"));
+
+    // Empty Known (item_count == 0) was never requested.
+    assert!(tv.requests().iter().all(|r| !r.url.contains("/lists/102/")));
+}
+
+#[test]
+fn personal_lists_use_custom_username_and_handle_single_list_failure() {
+    let tv = signed_in();
+    tv.set("upnext", "false").set("watchlist", "false").set("recommendations", "false").set("lists_user", "@alice smith");
+    tv.answer(&format!("{API}/sync/playback?extended=full,images&limit=50"), "[]");
+    tv.answer(
+        &format!("{API}/users/alice%20smith/lists?sort_how=asc"),
+        r#"[
+            {"name": "Broken", "item_count": 1, "ids": {"trakt": 201, "slug": "broken"}},
+            {"name": "Working", "item_count": 1, "ids": {"trakt": 202, "slug": "working"}}
+        ]"#,
+    );
+    tv.answer_with("GET", &format!("{API}/users/alice%20smith/lists/201/items/movies,shows?extended=images&page=1&limit=24"), answer(500, ""));
+    tv.answer(
+        &format!("{API}/users/alice%20smith/lists/202/items/movies,shows?extended=images&page=1&limit=24"),
+        r#"[{"type": "movie", "movie": {"title": "Arrival", "year": 2016, "ids": {"trakt": 300}}}]"#,
+    );
+
+    let shown = Trakt::refresh(&RefreshContext { now_ms: 1_000, ..Default::default() }).unwrap();
+    assert_eq!(shown.iter().filter(|it| it.kind == ItemKind::Row).map(|it| it.id.as_str()).collect::<Vec<_>>(), ["plist:202"]);
+    assert_eq!(shown.iter().filter(|it| it.kind != ItemKind::Row).map(|it| it.id.as_str()).collect::<Vec<_>>(), ["plist:202:movie:300"]);
+    assert!(tv.logs().iter().any(|line| line.starts_with("warn: list Broken:")), "{:?}", tv.logs());
+}
+
+#[test]
+fn personal_lists_cap_at_max_personal_lists() {
+    let tv = signed_in();
+    tv.set("upnext", "false").set("watchlist", "false").set("recommendations", "false");
+    tv.answer(&format!("{API}/sync/playback?extended=full,images&limit=50"), "[]");
+    let many: Vec<serde_json::Value> = (1..=20)
+        .map(|n| serde_json::json!({ "name": format!("List {n}"), "item_count": 1, "ids": { "trakt": n, "slug": format!("list-{n}") } }))
+        .collect();
+    tv.answer(&format!("{API}/users/me/lists?sort_how=asc"), &serde_json::to_string(&many).unwrap());
+    for n in 1..=20 {
+        tv.answer(
+            &format!("{API}/users/me/lists/{n}/items/movies,shows?extended=images&page=1&limit=24"),
+            &format!(r#"[{{"type": "movie", "movie": {{"title": "Movie {n}", "year": 2020, "ids": {{"trakt": {}}}}}}}]"#, 1000 + n),
+        );
+    }
+
+    let shown = Trakt::refresh(&RefreshContext { now_ms: 1_000, ..Default::default() }).unwrap();
+    let row_count = shown.iter().filter(|it| it.kind == ItemKind::Row).count();
+    assert_eq!(row_count, MAX_PERSONAL_LISTS);
+    let item_fetches = tv.requests().into_iter().filter(|r| r.url.contains("/items/movies,shows")).count();
+    assert_eq!(item_fetches, MAX_PERSONAL_LISTS);
 }

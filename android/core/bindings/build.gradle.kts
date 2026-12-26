@@ -155,6 +155,12 @@ val cargoBuildAndroid = tasks.register<CargoNdkBuild>("cargoBuildAndroid") {
     outputDir.set(layout.buildDirectory.dir("rust/jniLibs"))
 }
 
+val hostLibName = when {
+    System.getProperty("os.name").lowercase().contains("mac") -> "liblounge_core.dylib"
+    System.getProperty("os.name").lowercase().contains("win") -> "lounge_core.dll"
+    else -> "liblounge_core.so"
+}
+
 val cargoBuildHost = tasks.register<CargoHostBuild>("cargoBuildHost") {
     group = "rust"
     description = "Compile the Rust core for the host so bindings can be generated"
@@ -162,7 +168,7 @@ val cargoBuildHost = tasks.register<CargoHostBuild>("cargoBuildHost") {
     sources.from(rustSources)
     cargo.set(cargoBin)
     workspace.set(rustRoot.asFile.absolutePath)
-    library.set(rustRoot.file("target/bindgen/liblounge_core.so"))
+    library.set(rustRoot.file("target/bindgen/$hostLibName"))
 }
 
 val generateUniffiBindings = tasks.register<UniffiBindgen>("generateUniffiBindings") {
