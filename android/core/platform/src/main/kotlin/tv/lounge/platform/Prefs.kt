@@ -237,6 +237,14 @@ class Prefs internal constructor(
         val kidsHeld: Boolean? = null,
         /** The apps Kids mode itself holds closed, by package, so only those are let go again. */
         val kidsHeldApps: Set<String> = emptySet(),
+        /** TMDB API key (v3) or Read Access Token for streaming app catalogs, kept on this TV alone. */
+        val tmdbApiKey: String = "",
+        /** ISO 3166-1 alpha-2 region for streaming app catalogs, or empty to follow the TV's locale. */
+        val tmdbRegion: String = "",
+        /** Streaming catalog channel IDs turned on in Channels from apps, kept on this TV alone. */
+        val enabledStreamingChannels: Set<Long> = emptySet(),
+        /** Whether streaming recommendations are combined into two Movies and Shows lists. */
+        val combineStreamingCatalogs: Boolean = false,
         /** False until the store and this TV's own state have both been read. */
         val loaded: Boolean = false,
     )
@@ -288,6 +296,10 @@ class Prefs internal constructor(
             notesSeen = p[NOTES_SEEN].orEmpty(),
             kidsHeld = tv[KIDS_HELD],
             kidsHeldApps = tv[KIDS_HELD_APPS].orEmpty(),
+            tmdbApiKey = tv[TMDB_API_KEY].orEmpty(),
+            tmdbRegion = tv[TMDB_REGION].orEmpty(),
+            enabledStreamingChannels = tv[ENABLED_STREAMING_CHANNELS].orEmpty().mapNotNull(String::toLongOrNull).toSet(),
+            combineStreamingCatalogs = tv[COMBINE_STREAMING_CATALOGS] ?: false,
             loaded = true,
         )
 
@@ -299,6 +311,12 @@ class Prefs internal constructor(
     val onboardingDone: Flow<Boolean> = tvData.map { it[ONBOARDING_DONE] ?: false }
     val reducedMotionOverride: Flow<Boolean?> = data.map { it[REDUCED_MOTION] }
     val showMobileApps: Flow<Boolean> = data.map { it[SHOW_MOBILE_APPS] ?: false }
+    val tmdbApiKey: Flow<String> = tvData.map { it[TMDB_API_KEY].orEmpty() }
+    val tmdbRegion: Flow<String> = tvData.map { it[TMDB_REGION].orEmpty() }
+    val enabledStreamingChannels: Flow<Set<Long>> =
+        tvData.map { it[ENABLED_STREAMING_CHANNELS].orEmpty().mapNotNull(String::toLongOrNull).toSet() }
+    val combineStreamingCatalogs: Flow<Boolean> =
+        tvData.map { it[COMBINE_STREAMING_CATALOGS] ?: false }
 
     val companionEnabled: Flow<Boolean> = tvData.map { it[COMPANION_ENABLED] ?: false }
 
@@ -399,6 +417,49 @@ class Prefs internal constructor(
     suspend fun setHoldTime(time: HoldTime) { choose { it[HOLD_TIME] = time.name } }
     suspend fun setTextSize(size: TextSize) { choose { it[TEXT_SIZE] = size.name } }
     suspend fun setLargeTiles(on: Boolean) { choose { it[LARGE_TILES] = on } }
+
+    suspend fun setTmdbApiKey(key: String) {
+        choose(tvStore) { p ->
+            val v = key.trim()
+            if (v.isEmpty()) p.remove(TMDB_API_KEY) else p[TMDB_API_KEY] = v
+        }
+    }
+
+    suspend fun setTmdbRegion(region: String) {
+        choose(tvStore) { p ->
+            val v = region.trim().uppercase()
+            if (v.isEmpty()) p.remove(TMDB_REGION) else p[TMDB_REGION] = v
+        }
+    }
+
+    suspend fun setStreamingChannelEnabled(channelId: Long, enabled: Boolean) {
+        choose(tvStore) { p ->
+            val current = p[ENABLED_STREAMING_CHANNELS].orEmpty()
+            val key = channelId.toString()
+            val next = if (enabled) current + key else current - key
+            if (next.isEmpty()) p.remove(ENABLED_STREAMING_CHANNELS) else p[ENABLED_STREAMING_CHANNELS] = next
+        }
+    }
+
+    suspend fun addEnabledStreamingChannels(channelIds: Set<Long>) {
+        if (channelIds.isEmpty()) return
+        choose(tvStore) { p ->
+            val current = p[ENABLED_STREAMING_CHANNELS].orEmpty()
+            val next = current + channelIds.map { it.toString() }
+            if (next != current) p[ENABLED_STREAMING_CHANNELS] = next
+        }
+    }
+
+    suspend fun setEnabledStreamingChannels(channelIds: Set<Long>) {
+        choose(tvStore) { p ->
+            val next = channelIds.map { it.toString() }.toSet()
+            if (next.isEmpty()) p.remove(ENABLED_STREAMING_CHANNELS) else p[ENABLED_STREAMING_CHANNELS] = next
+        }
+    }
+
+    suspend fun setCombineStreamingCatalogs(combine: Boolean) {
+        choose(tvStore) { it[COMBINE_STREAMING_CATALOGS] = combine }
+    }
 
     /** Chooses what opens when the TV starts, by a tile's action and title; null opens the home. */
     suspend fun setStartWith(action: String?, title: String?) {
@@ -873,6 +934,10 @@ class Prefs internal constructor(
         private val NOTES_SEEN = stringPreferencesKey("notes_seen")
         private val KIDS_HELD = booleanPreferencesKey("kids_held")
         private val KIDS_HELD_APPS = stringSetPreferencesKey("kids_held_apps")
+        private val TMDB_API_KEY = stringPreferencesKey("tmdb_api_key")
+        private val TMDB_REGION = stringPreferencesKey("tmdb_region")
+        private val ENABLED_STREAMING_CHANNELS = stringSetPreferencesKey("enabled_streaming_channels")
+        private val COMBINE_STREAMING_CATALOGS = booleanPreferencesKey("combine_streaming_catalogs")
 
         /**
          * What is so of this TV alone and an older Lounge kept in the file Android backs up. The look,

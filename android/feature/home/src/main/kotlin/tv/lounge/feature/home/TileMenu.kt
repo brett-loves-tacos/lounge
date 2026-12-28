@@ -324,7 +324,15 @@ fun menuItemsFor(
     /** The app's own shortcuts, as [shortcutsShown] chose them. */
     shortcuts: List<AppShortcut> = emptyList(),
     onShortcut: (AppShortcut) -> Unit = {},
+    onAddToTraktWatchlist: (() -> Unit)? = null,
 ): List<MenuItem> {
+    if (rowId == "catalog") {
+        return listOfNotNull(
+            onAddToTraktWatchlist?.let {
+                MenuItem(R.string.tile_menu_trakt_watchlist, LoungeIcons.Check, detail = R.string.tile_menu_trakt_watchlist_detail, onSelect = it)
+            },
+        )
+    }
     val isApp = tile.id.startsWith("app:")
     val items = mutableListOf<MenuItem>()
     // Force stop and the shortcuts are known only after the menu opens, so they come last and
@@ -371,6 +379,9 @@ fun menuItemsFor(
     if (isApp) items += MenuItem(R.string.tile_menu_groups, LoungeIcons.Apps, detail = R.string.tile_menu_groups_detail, onSelect = onGroups)
     if (isApp) items += MenuItem(R.string.tile_menu_rename, LoungeIcons.Text, detail = R.string.tile_menu_rename_detail, onSelect = onRename)
     if (tile.id.startsWith("chan:")) items += MenuItem(DesignR.string.common_tv_guide, LoungeIcons.Guide, onSelect = onGuide)
+    if (onAddToTraktWatchlist != null) {
+        items += MenuItem(R.string.tile_menu_trakt_watchlist, LoungeIcons.Check, detail = R.string.tile_menu_trakt_watchlist_detail, onSelect = onAddToTraktWatchlist)
+    }
     if (isStagePinned) {
         items += MenuItem(PinWords.UNPIN_STAGE, LoungeIcons.Pin, detail = PinWords.UNPIN_STAGE_DETAIL, onSelect = onUnpinStage)
     } else if (stageShown && tile.action.isNotEmpty() && tile.glyph == null) {

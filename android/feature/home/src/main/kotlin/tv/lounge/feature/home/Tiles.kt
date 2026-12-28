@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -65,6 +66,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -96,6 +98,8 @@ import tv.lounge.design.lightGlow
 import tv.lounge.design.lightState
 import tv.lounge.feature.home.about.shown
 import tv.lounge.feature.home.screensaver.words
+import tv.lounge.platform.CONTROL_SHOW_ALL_MOVIES
+import tv.lounge.platform.CONTROL_SHOW_ALL_SHOWS
 
 /** Whether rows draw their tiles a size up, as Settings has it. */
 val LocalLargeTiles = staticCompositionLocalOf { false }
@@ -458,6 +462,52 @@ internal fun String.wrapsBetweenLetters(): Boolean = codePoints().anyMatch { let
 @Composable
 private fun PosterContent(tile: Tile, filter: () -> androidx.compose.ui.graphics.ColorFilter?, size: DpSize) {
     val colors = LoungeTheme.colors
+    if (tile.id == CONTROL_SHOW_ALL_MOVIES || tile.id == CONTROL_SHOW_ALL_SHOWS) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.linearGradient(
+                        listOf(colors.houselight.copy(alpha = 0.14f), colors.curtain),
+                    ),
+                )
+                .padding(18.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Icon(
+                    LoungeIcons.Apps,
+                    contentDescription = null,
+                    tint = colors.houselight,
+                    modifier = Modifier.size(48.dp),
+                )
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    tile.title,
+                    style = LoungeTheme.typography.title,
+                    color = colors.limelight,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                tile.subtitle?.let { sub ->
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        sub,
+                        style = LoungeTheme.typography.meta,
+                        color = colors.dust,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        return
+    }
     Box(Modifier.fillMaxSize()) {
         Artwork(tile.artworkPath, filter, LoungeTheme.colors.light(tile.lightArgb).copy(alpha = 0.25f), size)
         TileBadge(tile.badge, Modifier.align(Alignment.TopStart).padding(16.dp))

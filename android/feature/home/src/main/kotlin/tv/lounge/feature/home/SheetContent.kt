@@ -28,12 +28,17 @@ import tv.lounge.core.LayoutCommand
 import tv.lounge.design.LoungeTheme
 import tv.lounge.design.sounds
 import tv.lounge.platform.AndroidPlatform
+import tv.lounge.platform.COMBINED_CHANNEL_IDS
 import tv.lounge.platform.HomeButton
+import tv.lounge.platform.NoStreamingCatalog
 import tv.lounge.platform.NotificationSource
 import tv.lounge.platform.Prefs
 import tv.lounge.platform.RemoteButton
 import tv.lounge.platform.RemoteButtonKeys
 import tv.lounge.platform.RemoteButtons
+import tv.lounge.platform.StreamingCatalogControl
+import tv.lounge.platform.StreamingCatalogSpecs
+import tv.lounge.platform.effectiveCatalogRegion
 import tv.lounge.feature.home.about.LocalWhatsNewRow
 import tv.lounge.feature.home.about.UpdatesSheet
 import tv.lounge.feature.home.about.WhatsNewRow
@@ -121,6 +126,7 @@ internal fun SheetContent(
     soundOutput: () -> SoundOutput?,
     notices: StateFlow<NotificationsShown>,
     notifications: NotificationSource,
+    streamingCatalog: StreamingCatalogControl = NoStreamingCatalog,
     /** The place in the list of the notification last opened. */
     notificationIndex: () -> Int,
     onNotificationIndex: (Int) -> Unit,
@@ -184,7 +190,16 @@ internal fun SheetContent(
                     reducedMotion = reduced,
                     showMobileApps = showMobile,
                     isDefaultHome = isDefaultHome,
-                    enabledChannels = memory.channels?.count { it.enabled },
+                    enabledChannels = memory.channels?.let { list ->
+                        val nativeOn = list.count { it.enabled && it.id !in StreamingCatalogSpecs.byId && it.id !in COMBINED_CHANNEL_IDS }
+                        if (uiPrefs.combineStreamingCatalogs) {
+                            val combinedOn = list.count { it.enabled && it.id in COMBINED_CHANNEL_IDS }.coerceAtLeast(2)
+                            nativeOn + combinedOn
+                        } else {
+                            val streamingOn = (uiPrefs.enabledStreamingChannels + list.filter { it.enabled && it.id in StreamingCatalogSpecs.byId }.map { it.id }).size
+                            nativeOn + streamingOn
+                        }
+                    },
                     enabledPlugins = memory.plugins?.count { it.enabled },
                     diagnostics = { core.diagnostics() },
                     onSetTheme = { t -> scope.launch { prefs.setTheme(t) } },
@@ -431,13 +446,45 @@ internal fun SheetContent(
             soundOutput = soundOutput,
         )
         Overlay.Channels -> {
-            LaunchedEffect(Unit) { memory.channels = memory.settled { core.availableChannels() } }
+            LaunchedEffect(Unit) { core.snapshots.collect { memory.channels = memory.settled { core.availableChannels() } } }
+            val catalogStatus by streamingCatalog.status.collectAsStateWithLifecycle()
             ChannelsSheet(
                 channels = memory.channels,
                 onToggle = { ch ->
                     memory.edited()
                     core.command(if (ch.enabled) LayoutCommand.DisableChannel(ch.id) else LayoutCommand.EnableChannel(ch.id))
                     memory.channels = memory.channels?.map { if (it.id == ch.id) it.copy(enabled = !it.enabled) else it }
+                },
+                enabledStreamingChannels = uiPrefs.enabledStreamingChannels,
+                onToggleStreamingChannel = { channelId, enable ->
+                    memory.edited()
+                    scope.launch { prefs.setStreamingChannelEnabled(channelId, enable) }
+                    core.command(if (enable) LayoutCommand.EnableChannel(channelId) else LayoutCommand.DisableChannel(channelId))
+                    memory.channels = memory.channels?.map { if (it.id == channelId) it.copy(enabled = enable) else it }
+                },
+                tmdbApiKey = uiPrefs.tmdbApiKey,
+                tmdbRegion = effectiveCatalogRegion(uiPrefs.tmdbRegion),
+                catalogStatus = catalogStatus,
+                onSaveTmdbApiKey = { key -> scope.launch { prefs.setTmdbApiKey(key) } },
+                onCycleRegion = { nextRegion -> scope.launch { prefs.setTmdbRegion(nextRegion) } },
+                onRefresh = {
+                    streamingCatalog.refresh()
+                    say(context.getString(R.string.sheets_channels_refreshing_toast))
+                },
+                combineStreamingCatalogs = uiPrefs.combineStreamingCatalogs,
+                onSetCombineStreamingCatalogs = { combine ->
+                    memory.edited()
+                    scope.launch { prefs.setCombineStreamingCatalogs(combine) }
+                },
+                onSetAllStreamingServices = { enableAll ->
+                    memory.edited()
+                    val targetIds = if (enableAll) StreamingCatalogSpecs.defaultCombinedChannelIds else emptySet()
+                    scope.launch { prefs.setEnabledStreamingChannels(targetIds) }
+                    if (enableAll) {
+                        targetIds.forEach { core.command(LayoutCommand.EnableChannel(it)) }
+                    } else {
+                        StreamingCatalogSpecs.allChannels.forEach { core.command(LayoutCommand.DisableChannel(it.channelId)) }
+                    }
                 },
                 firstFocus = first,
             )

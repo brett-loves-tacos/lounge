@@ -715,3 +715,81 @@ fn personal_lists_cap_at_max_personal_lists() {
     let item_fetches = tv.requests().into_iter().filter(|r| r.url.contains("/items/movies,shows")).count();
     assert_eq!(item_fetches, MAX_PERSONAL_LISTS);
 }
+
+#[test]
+fn resolve_adds_movies_and_shows_to_trakt_watchlist() {
+    let signed_in = |status: u16, body: &str| {
+        let tv = sdk::testing::Host::of::<Trakt>();
+        tv.at(1_000)
+            .set("client_id", "cid-1")
+            .keep(TOKEN_KEY, &serde_json::to_string(&Token { access: "tok-1".into(), refresh: "ref-1".into(), expires_ms: 60_000, lifetime_ms: 60_000 }).unwrap())
+            .answer_with("POST", "https://api.trakt.tv/sync/watchlist", answer(status, body));
+        tv
+    };
+
+    {
+        let tv = signed_in(200, r#"{"added":{"movies":1,"shows":0},"existing":{"movies":0,"shows":0},"not_found":{"movies":[],"shows":[]}}"#);
+        let act = <Trakt as sdk::Plugin>::resolve("watchlist:add:movie:tmdb:693134").unwrap();
+        assert_eq!(act.say.as_deref(), Some("Added to Trakt watchlist"));
+
+        let req = tv.requests().last().cloned().unwrap();
+        assert_eq!(req.method, "POST");
+        assert_eq!(req.url, "https://api.trakt.tv/sync/watchlist");
+        assert_eq!(req.headers.get("Accept").map(String::as_str), Some("application/json"));
+        assert_eq!(req.headers.get("Content-Type").map(String::as_str), Some("application/json"));
+        assert_eq!(req.headers.get("trakt-api-version").map(String::as_str), Some("2"));
+        assert_eq!(req.headers.get("trakt-api-key").map(String::as_str), Some("cid-1"));
+        assert_eq!(req.headers.get("Authorization").map(String::as_str), Some("Bearer tok-1"));
+        assert_eq!(serde_json::from_str::<serde_json::Value>(req.body.as_deref().unwrap()).unwrap(), serde_json::json!({ "movies": [{ "ids": { "tmdb": 693134 } }] }));
+    }
+
+    // Show via IMDb ID
+    {
+        let tv = signed_in(200, r#"{"added":{"movies":0,"shows":1},"existing":{"movies":0,"shows":0},"not_found":{"movies":[],"shows":[]}}"#);
+        let show_act = <Trakt as sdk::Plugin>::resolve("watchlist:add:show:imdb:tt0903747").unwrap();
+        assert_eq!(show_act.say.as_deref(), Some("Added to Trakt watchlist"));
+        let show_req = tv.requests().last().cloned().unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(show_req.body.as_deref().unwrap()).unwrap(), serde_json::json!({ "shows": [{ "ids": { "imdb": "tt0903747" } }] }));
+    }
+
+    // Existing item
+    {
+        let _tv = signed_in(200, r#"{"added":{"movies":0,"shows":0},"existing":{"movies":0,"shows":1},"not_found":{"movies":[],"shows":[]}}"#);
+        let existing_act = <Trakt as sdk::Plugin>::resolve("watchlist:add:show:tmdb:1396").unwrap();
+        assert_eq!(existing_act.say.as_deref(), Some("Already on Trakt watchlist"));
+    }
+
+    // Not found
+    {
+        let _tv = signed_in(200, r#"{"added":{"movies":0,"shows":0},"existing":{"movies":0,"shows":0},"not_found":{"movies":[{"ids":{"tmdb":999}}],"shows":[]}}"#);
+        assert!(<Trakt as sdk::Plugin>::resolve("watchlist:add:movie:tmdb:999").is_err());
+    }
+
+    // Malformed action
+    assert!(<Trakt as sdk::Plugin>::resolve("watchlist:add:movie:tmdb:0").is_err());
+    assert!(<Trakt as sdk::Plugin>::resolve("unknown:action").is_err());
+
+    // HTTP 420 / 429 / 401
+    {
+        let _tv = signed_in(420, "{}");
+        assert_eq!(<Trakt as sdk::Plugin>::resolve("watchlist:add:movie:tmdb:693134").unwrap_err(), "Your Trakt watchlist is full.");
+    }
+
+    {
+        let _tv = signed_in(429, "{}");
+        assert!(<Trakt as sdk::Plugin>::resolve("watchlist:add:movie:tmdb:693134").is_err());
+    }
+
+    {
+        let tv = signed_in(401, "{}");
+        assert!(<Trakt as sdk::Plugin>::resolve("watchlist:add:movie:tmdb:693134").is_err());
+        assert!(tv.kept(TOKEN_KEY).is_some());
+    }
+}
+
+#[test]
+fn resolve_requires_trakt_sign_in() {
+    let tv = sdk::testing::Host::of::<Trakt>();
+    tv.at(1_000).set("client_id", "cid-1");
+    assert_eq!(<Trakt as sdk::Plugin>::resolve("watchlist:add:movie:tmdb:693134").unwrap_err(), "Sign in to Trakt in Settings, Plugins first.");
+}

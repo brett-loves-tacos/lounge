@@ -82,9 +82,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tv.lounge.core.CoreClient
 import tv.lounge.core.HomeSnapshot
+import tv.lounge.core.Row as CoreRow
 import tv.lounge.core.StageSpotlight
 import tv.lounge.core.Tile
+import tv.lounge.core.TileKind
 import tv.lounge.core.reason
+import tv.lounge.platform.COMBINED_MOVIES_CHANNEL_ID
+import tv.lounge.platform.COMBINED_ROW_PREVIEW_LIMIT
+import tv.lounge.platform.COMBINED_SHOWS_CHANNEL_ID
+import tv.lounge.platform.CONTROL_SHOW_ALL_MOVIES
+import tv.lounge.platform.CONTROL_SHOW_ALL_SHOWS
+import tv.lounge.platform.CombinedCatalogState
+import tv.lounge.platform.StreamingMediaKind
 import tv.lounge.platform.R as PlatformR
 import tv.lounge.design.FieldSleep
 import tv.lounge.design.LightField
@@ -96,9 +105,11 @@ import tv.lounge.design.ToastController
 import tv.lounge.design.sounds
 import tv.lounge.platform.AndroidPlatform
 import tv.lounge.platform.NoNotifications
+import tv.lounge.platform.NoStreamingCatalog
 import tv.lounge.platform.NotificationSource
 import tv.lounge.platform.Prefs
 import tv.lounge.platform.RemoteButtons
+import tv.lounge.platform.StreamingCatalogControl
 import tv.lounge.platform.UiCommand
 import kotlin.math.roundToInt
 import tv.lounge.feature.home.about.plainVersion
@@ -157,6 +168,7 @@ fun HomeScreen(
     power: tv.lounge.power.PowerSetup,
     updates: tv.lounge.update.UpdateManager,
     notifications: NotificationSource = NoNotifications,
+    streamingCatalog: StreamingCatalogControl = NoStreamingCatalog,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -168,6 +180,10 @@ fun HomeScreen(
     }
     val snapshots = core.snapshots.collectAsStateWithLifecycle()
     val snapshot by snapshots
+    val combinedCatalog by streamingCatalog.combined.collectAsStateWithLifecycle()
+    val displayRows = remember(snapshot.rows, combinedCatalog, context) {
+        withShowAllTiles(snapshot.rows, combinedCatalog, context.resources)
+    }
     val tierA = LoungeTheme.visuals.tierA
     val state = remember { HomeState(tierA) }
     state.kids = snapshot.kids
@@ -236,11 +252,12 @@ fun HomeScreen(
     val allAppsOpen = overlay == Overlay.AllApps || menu?.under == Overlay.AllApps || Overlay.AllApps in state.sheetTrail
     val homeMenu = menu?.takeIf { it.under == Overlay.None }
     val saverShown = overlay == Overlay.Ambient || overlay == Overlay.AmbientPreview
-    val opaqueOverlay = searchOpen || allAppsOpen || state.inSetup || saverShown
+    val catalogOpen = overlay is Overlay.StreamingCatalog || menu?.under is Overlay.StreamingCatalog
+    val opaqueOverlay = searchOpen || allAppsOpen || catalogOpen || state.inSetup || saverShown
     FieldSleep(light, { state.lastInputAt }, opaqueOverlay)
     // Rows off screen are built in idle time and every row is kept once built, so neither the
     // proscenium nor a move between rows composes a row in the middle of a frame.
-    val rowIdsNow = rememberUpdatedState(remember(snapshot.rows) { snapshot.rows.map { it.id } })
+    val rowIdsNow = rememberUpdatedState(remember(displayRows) { displayRows.map { it.id } })
     val rowsAhead = rememberRowsAhead { rowIdsNow.value }
     val listState = rememberLazyListState(prefetchStrategy = rowsAhead)
     // Rows asked for while the window was hidden are never built, so once a frame has been drawn
@@ -300,7 +317,7 @@ fun HomeScreen(
     }
 
     val stageShown = rememberUpdatedState(uiPrefs.showStage)
-    val homeRows = rememberUpdatedState(snapshot.rows)
+    val homeRows = rememberUpdatedState(displayRows)
     // With no Stage and no rows yet, focus waits on the top bar for the first row.
     val awaitingRows = remember { mutableStateOf(false) }
 
@@ -342,7 +359,7 @@ fun HomeScreen(
     // The first few times the home is used, a row says that holding OK opens a tile's options: once
     // each time Lounge starts, when focus has rested on a tile that has some. Settings turns it off.
     val hintedRow = remember { mutableStateOf<String?>(null) }
-    HoldHint(state, uiPrefs, snapshot.rows, prefs, hintedRow)
+    HoldHint(state, uiPrefs, displayRows, prefs, hintedRow)
     StartsWith(uiPrefs, snapshot, overlayOpen = { state.overlay != Overlay.None }, perform = { action, title -> perform(action, title) })
     SideEffect { holdTimeMs = uiPrefs.holdTime.ms }
     WordsOnComingForward { say(it) }
@@ -376,7 +393,7 @@ fun HomeScreen(
             // The Stage may have been turned off since it last had focus.
             FocusRegion.Stage -> if (!stageShown.value) goToStage() else if (!(state.playbillFocused && state.playbillFocus.requestWhenReady(6))) state.focusStrip()
             FocusRegion.Rows -> {
-                val rows = snapshot.rows
+                val rows = displayRows
                 val row = rows.firstOrNull { it.id == state.focusedRowId }
                 when {
                     row != null && row.tiles.isNotEmpty() -> state.rowRequester(row.id, state.focusedTileIndex.coerceIn(0, row.tiles.lastIndex)).requestWhenReady()
@@ -511,6 +528,14 @@ fun HomeScreen(
             openOverlay(Overlay.AllApps)
             return
         }
+        if (tile.action == CONTROL_SHOW_ALL_MOVIES) {
+            openOverlay(Overlay.StreamingCatalog(StreamingMediaKind.MOVIES))
+            return
+        }
+        if (tile.action == CONTROL_SHOW_ALL_SHOWS) {
+            openOverlay(Overlay.StreamingCatalog(StreamingMediaKind.SHOWS))
+            return
+        }
         // The notice that something was lost opens the page that puts it right.
         if (tile.action == "control:access") {
             openOverlay(Overlay.SettingsPage(SettingsSection.Access))
@@ -637,7 +662,7 @@ fun HomeScreen(
             Rect.Zero
         }
         val under = when (state.overlay) {
-            Overlay.Search, Overlay.AllApps -> state.overlay
+            Overlay.Search, Overlay.AllApps, is Overlay.StreamingCatalog -> state.overlay
             else -> Overlay.None
         }
         state.overlay = Overlay.TileMenu(tile, rowId, resolved, returnFocus, under)
@@ -655,7 +680,7 @@ fun HomeScreen(
     suspend fun placeRowFocus(before: List<String>) {
         val rowId = state.focusedRowId ?: return
         val tileId = state.focusedTileId ?: return
-        when (val next = rowFocusAfter(before, snapshot.rows, rowId, tileId, state.focusedTileIndex)) {
+        when (val next = rowFocusAfter(before, displayRows, rowId, tileId, state.focusedTileIndex)) {
             // Still there, perhaps elsewhere in its row: the index follows it, and the row
             // scrolls to it if it moved out of view.
             is RowFocus.Stays -> {
@@ -665,12 +690,12 @@ fun HomeScreen(
             }
             // The new tile is named first, so the way back in is open to it.
             is RowFocus.Neighbour -> {
-                state.focusedTileId = snapshot.rows.firstOrNull { it.id == rowId }?.tiles?.getOrNull(next.index)?.id
+                state.focusedTileId = displayRows.firstOrNull { it.id == rowId }?.tiles?.getOrNull(next.index)?.id
                 state.rowRequester(rowId, next.index).requestWhenReady()
             }
             is RowFocus.NextRow -> {
                 state.focusedTileId = null
-                snapshot.rows.firstOrNull { it.id == next.rowId }?.let { state.focusRow(it) }
+                displayRows.firstOrNull { it.id == next.rowId }?.let { state.focusRow(it) }
             }
             RowFocus.Stage -> {
                 state.focusedTileId = null
@@ -682,13 +707,13 @@ fun HomeScreen(
     /** Whether the row tile that has focus has just left its row, leaving focus nowhere. */
     fun focusedTileGone(): Boolean {
         val id = state.focusedTileId ?: return false
-        val row = snapshot.rows.firstOrNull { it.id == state.focusedRowId }
+        val row = displayRows.firstOrNull { it.id == state.focusedRowId }
         return row == null || row.tiles.none { it.id == id }
     }
-    LaunchedEffect(snapshot) {
+    LaunchedEffect(snapshot, displayRows) {
         val before = rowIds[0]
-        rowIds[0] = snapshot.rows.map { it.id }
-        if (state.overlay != Overlay.None) return@LaunchedEffect state.followTile(before, snapshot.rows)
+        rowIds[0] = displayRows.map { it.id }
+        if (state.overlay != Overlay.None) return@LaunchedEffect state.followTile(before, displayRows)
         when (state.region) {
             FocusRegion.Rows -> placeRowFocus(before)
             FocusRegion.Stage -> {
@@ -826,7 +851,7 @@ fun HomeScreen(
                         if (e.type == KeyEventType.KeyUp) {
                             when (homeBack(state.region, state.playbillFocused)) {
                                 // Already on the first tile of the first row with no Stage, the home is home.
-                                HomeBack.ToStage -> if (stageShown.value || state.region != FocusRegion.Rows || state.focusedTileIndex != 0 || state.focusedRowId != snapshot.rows.firstOrNull()?.id) {
+                                HomeBack.ToStage -> if (stageShown.value || state.region != FocusRegion.Rows || state.focusedTileIndex != 0 || state.focusedRowId != displayRows.firstOrNull()?.id) {
                                     close()
                                     goToStage()
                                 }
@@ -854,6 +879,7 @@ fun HomeScreen(
             home = home,
             state = state,
             snapshots = snapshots,
+            displayRows = displayRows,
             uiPrefs = uiPrefs,
             listState = listState,
             notices = notices,
@@ -876,6 +902,7 @@ fun HomeScreen(
             power = power,
             updates = updates,
             notifications = notifications,
+            streamingCatalog = streamingCatalog,
             notices = notices,
             phoneText = phoneText,
             speak = speak,
@@ -976,6 +1003,7 @@ private fun HomeBody(
     state: HomeState,
     /** What is on the home, read through its state so a key press sees the newest. */
     snapshots: State<HomeSnapshot>,
+    displayRows: List<CoreRow>,
     uiPrefs: Prefs.UiPrefs,
     listState: LazyListState,
     notices: StateFlow<NotificationsShown>,
@@ -993,7 +1021,7 @@ private fun HomeBody(
     val light = LocalLightState.current
     val uiSounds = LoungeTheme.sounds
     val nowPlaying = snapshot.nowPlaying
-    val firstRowId = snapshot.rows.firstOrNull()?.id
+    val firstRowId = displayRows.firstOrNull()?.id
     val toStage = {
         if (!state.covered) {
             uiSounds?.tick()
@@ -1014,7 +1042,7 @@ private fun HomeBody(
             focus = state.topBar,
             // Down lands on the Stage's strip, or with no Stage on the first row, where it last was.
             downFocus = {
-                val first = snapshot.rows.firstOrNull()
+                val first = displayRows.firstOrNull()
                 when {
                     uiPrefs.showStage -> state.stripFocus()
                     first == null -> FocusRequester.Default
@@ -1076,7 +1104,7 @@ private fun HomeBody(
                                 e.type != KeyEventType.KeyDown -> false
                                 // Down from the last row stays there: the lowered Stage's strip
                                 // sits below it in layout and must not be found.
-                                e.key == Key.DirectionDown -> focused == snapshot.rows.lastOrNull()?.id
+                                e.key == Key.DirectionDown -> focused == displayRows.lastOrNull()?.id
                                 e.key != Key.DirectionUp -> false
                                 // With no Stage, holding Up stops at the first row.
                                 stageHidden -> e.isHeldUp() && focused == firstRowId
@@ -1093,7 +1121,7 @@ private fun HomeBody(
                         }
                         .focusGroup(),
                 ) {
-                items(snapshot.rows, key = { it.id }) { row ->
+                items(displayRows, key = { it.id }) { row ->
                     // A row kept off screen, or wholly under the lowered Stage, is told so, and its
                     // tiles then wait to be drawn until it shows.
                     val shown = remember(row.id) { derivedStateOf { listState.layoutInfo.visibleItemsInfo.any { it.key == row.id && it.offset + it.size > 0 } } }
@@ -1133,7 +1161,7 @@ private fun HomeBody(
                         if (e.isHeldUp()) return@onPreviewKeyEvent true
                         // Down from the strip enters the first row at the tile it was left on,
                         // instead of whichever tile happens to sit underneath.
-                        val firstRow = snapshot.rows.firstOrNull()
+                        val firstRow = displayRows.firstOrNull()
                         if (e.key == Key.DirectionDown && e.type == KeyEventType.KeyDown && !state.playbillFocused && firstRow != null) {
                             scope.launch {
                                 // The first row has to be composed to take focus.
@@ -1478,4 +1506,56 @@ private fun StageSlot(
 @Composable
 private fun WhenTurnedOff(shown: Boolean, then: suspend () -> Unit) {
     LaunchedEffect(shown) { if (!shown) then() }
+}
+
+private fun withShowAllTiles(
+    rows: List<CoreRow>,
+    combined: CombinedCatalogState,
+    resources: Resources,
+): List<CoreRow> {
+    if (rows.none { it.id == "channel:$COMBINED_MOVIES_CHANNEL_ID" || it.id == "channel:$COMBINED_SHOWS_CHANNEL_ID" }) {
+        return rows
+    }
+    return rows.map { row ->
+        when {
+            row.id == "channel:$COMBINED_MOVIES_CHANNEL_ID" && row.tiles.isNotEmpty() -> {
+                val total = maxOf(combined.movies.size, row.tiles.size)
+                row.copy(tiles = row.tiles.take(COMBINED_ROW_PREVIEW_LIMIT) + showAllTile(StreamingMediaKind.MOVIES, total, resources))
+            }
+            row.id == "channel:$COMBINED_SHOWS_CHANNEL_ID" && row.tiles.isNotEmpty() -> {
+                val total = maxOf(combined.shows.size, row.tiles.size)
+                row.copy(tiles = row.tiles.take(COMBINED_ROW_PREVIEW_LIMIT) + showAllTile(StreamingMediaKind.SHOWS, total, resources))
+            }
+            else -> row
+        }
+    }
+}
+
+private fun showAllTile(
+    mediaKind: StreamingMediaKind,
+    totalCount: Int,
+    resources: Resources,
+): Tile {
+    val controlId = if (mediaKind == StreamingMediaKind.MOVIES) CONTROL_SHOW_ALL_MOVIES else CONTROL_SHOW_ALL_SHOWS
+    val pluralRes = if (mediaKind == StreamingMediaKind.MOVIES) R.plurals.sheets_channels_show_all_movies else R.plurals.sheets_channels_show_all_shows
+    return Tile(
+        id = controlId,
+        kind = TileKind.POSTER,
+        title = resources.getString(R.string.sheets_channels_show_all),
+        subtitle = resources.getQuantityString(pluralRes, totalCount, totalCount),
+        artworkPath = null,
+        iconPath = null,
+        lightArgb = 0xFFE8C99Bu,
+        progress = null,
+        badge = null,
+        action = controlId,
+        pinned = false,
+        stagePinned = false,
+        borrowedArt = false,
+        artTitle = null,
+        openedRank = null,
+        installedRank = null,
+        provider = null,
+        providerName = null,
+    )
 }

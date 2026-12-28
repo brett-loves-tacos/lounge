@@ -407,9 +407,65 @@ impl sdk::Plugin for Trakt {
         sdk::info!("{paused} paused, {up_next} up next, {listed} on the watchlist, {recommended} recommended, {personal_items} in {personal_rows} personal lists");
         Ok(items)
     }
+
+    fn resolve(action: &str) -> Result<Action, String> {
+        add_to_watchlist(action)
+    }
 }
 
 sdk::export_plugin!(Trakt);
+
+fn add_to_watchlist(action: &str) -> Result<Action, String> {
+    let rest = action.strip_prefix("watchlist:add:").ok_or_else(|| "Unsupported Trakt action".to_string())?;
+    let mut parts = rest.splitn(3, ':');
+    let kind = parts.next().unwrap_or_default();
+    let id_kind = parts.next().unwrap_or_default();
+    let id_val = parts.next().unwrap_or_default().trim();
+    let key = match kind {
+        "movie" => "movies",
+        "show" => "shows",
+        _ => return Err("Unsupported Trakt action".to_string()),
+    };
+    let ids = match id_kind {
+        "tmdb" => {
+            let tmdb = id_val.parse::<u64>().ok().filter(|&v| v > 0).ok_or_else(|| "Unsupported Trakt action".to_string())?;
+            serde_json::json!({ "tmdb": tmdb })
+        }
+        "imdb" => {
+            let digits = id_val.strip_prefix("tt").ok_or_else(|| "Unsupported Trakt action".to_string())?;
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return Err("Unsupported Trakt action".to_string());
+            }
+            serde_json::json!({ "imdb": id_val })
+        }
+        _ => return Err("Unsupported Trakt action".to_string()),
+    };
+    let client = Client::kept(host::now_ms()).map_err(|_| t!("Sign in to Trakt in Settings, Plugins first."))?;
+    let body = serde_json::json!({ key: [{ "ids": ids }] });
+    let answer = client.send("POST", "/sync/watchlist", Some(body))?;
+    match answer.status {
+        401 => {
+            expire_token();
+            Err(sdk::tr(SIGNED_OUT))
+        }
+        403 => Err(sdk::tr(APP_TURNED_AWAY)),
+        420 => Err(t!("Your Trakt watchlist is full.")),
+        429 => Err(sdk::tr(PAUSE)),
+        s if !(200..300).contains(&s) => Err(sdk::online_error("Trakt", s)),
+        _ => {
+            let parsed: WatchlistAddAnswer = serde_json::from_str(&answer.body).unwrap_or_default();
+            if parsed.added.movies + parsed.added.shows > 0 {
+                Ok(Action { say: Some(t!("Added to Trakt watchlist")), ..Default::default() })
+            } else if parsed.existing.movies + parsed.existing.shows > 0 {
+                Ok(Action { say: Some(t!("Already on Trakt watchlist")), ..Default::default() })
+            } else if !parsed.not_found.movies.is_empty() || !parsed.not_found.shows.is_empty() {
+                Err(t!("Trakt couldn't find this title."))
+            } else {
+                Ok(Action { say: Some(t!("Added to Trakt watchlist")), ..Default::default() })
+            }
+        }
+    }
+}
 
 /// The pause to clear at this refresh: the lowest numbered after the one tried last, or the
 /// lowest of all once every one has had its turn.
@@ -587,6 +643,7 @@ impl Client {
 
     fn request(&self, path: &str) -> HttpRequest {
         HttpRequest::get(format!("{API}{path}"))
+            .header("Accept", "application/json")
             .header("Content-Type", "application/json")
             .header("trakt-api-version", "2")
             .header("trakt-api-key", &self.client_id)
@@ -875,6 +932,32 @@ struct HistoryCount {
     movies: u32,
     #[serde(default)]
     episodes: u32,
+}
+
+#[derive(Deserialize, Default)]
+struct WatchlistAddAnswer {
+    #[serde(default)]
+    added: WatchlistCount,
+    #[serde(default)]
+    existing: WatchlistCount,
+    #[serde(default)]
+    not_found: WatchlistNotFound,
+}
+
+#[derive(Deserialize, Default)]
+struct WatchlistCount {
+    #[serde(default)]
+    movies: u32,
+    #[serde(default)]
+    shows: u32,
+}
+
+#[derive(Deserialize, Default)]
+struct WatchlistNotFound {
+    #[serde(default)]
+    movies: Vec<serde_json::Value>,
+    #[serde(default)]
+    shows: Vec<serde_json::Value>,
 }
 
 #[derive(Deserialize, Default, Clone, Debug)]

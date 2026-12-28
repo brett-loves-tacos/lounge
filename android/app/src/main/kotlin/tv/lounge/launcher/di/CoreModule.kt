@@ -9,6 +9,7 @@ import dagger.hilt.components.SingletonComponent
 import tv.lounge.collector.apps.AppsCollector
 import tv.lounge.collector.inputs.InputsCollector
 import tv.lounge.collector.media.MediaSessionsCollector
+import tv.lounge.collector.tvprovider.StreamingCatalogCollector
 import tv.lounge.collector.tvprovider.TvProviderCollector
 import tv.lounge.launcher.LoungeApplication
 import tv.lounge.platform.AndroidPlatform
@@ -42,6 +43,10 @@ object CoreModule {
     @Provides
     @Singleton
     fun tvProvider(@ApplicationContext context: Context): TvProviderCollector = TvProviderCollector(context)
+
+    @Provides
+    @Singleton
+    fun streamingCatalog(@ApplicationContext context: Context): StreamingCatalogCollector = StreamingCatalogCollector(context)
 
     @Provides
     @Singleton

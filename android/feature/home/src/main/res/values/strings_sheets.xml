@@ -198,6 +198,71 @@
         <item quantity="one">%1$d programme</item>
         <item quantity="other">%1$d programmes</item>
     </plurals>
+    <string name="sheets_channels_streaming_group">Streaming app catalogs</string>
+    <string name="sheets_channels_native_group">From installed apps</string>
+    <string name="sheets_channels_streaming_hint">Add a free TMDB API key (v3) or Read Access Token from themoviedb.org/settings/api to load catalog rows for Apple TV+, Disney+, HBO Max, Hulu, Netflix, Paramount+, Peacock, Prime Video, Tubi, Pluto TV, and more — no streaming apps need to be installed.</string>
+    <string name="sheets_channels_tmdb_key_label">TMDB API key</string>
+    <string name="sheets_channels_tmdb_key_placeholder">Paste API key (v3) or token</string>
+    <string name="sheets_channels_tmdb_key_saved">Saved</string>
+    <string name="sheets_channels_tmdb_key_empty">Not set</string>
+    <string name="sheets_channels_region_title">Catalog region</string>
+    <string name="sheets_channels_region_subtitle">Which country\'s streaming catalogs to load</string>
+    <string name="sheets_channels_refresh_title">Refresh channels</string>
+    <string name="sheets_channels_refresh_subtitle">Check apps on this TV and reload streaming catalogs</string>
+    <string name="sheets_channels_loading_catalog">Loading enabled streaming catalogs…</string>
+    <string name="sheets_channels_loads_when_on">Loads when turned on</string>
+    <string name="sheets_channels_needs_tmdb_key">Add a TMDB API key below to load</string>
+    <string name="sheets_channels_loading_row">Loading…</string>
+    <plurals name="sheets_channels_service_on">
+        <item quantity="one">%1$d on</item>
+        <item quantity="other">%1$d on</item>
+    </plurals>
+    <string name="sheets_channels_refreshing_toast">Refreshing channels</string>
+    <string name="sheets_channels_layout_title">Streaming layout</string>
+    <string name="sheets_channels_layout_separate">Separate</string>
+    <string name="sheets_channels_layout_combined">Combined</string>
+    <string name="sheets_channels_layout_separate_subtitle">Each service and category appears as its own row on the home screen</string>
+    <string name="sheets_channels_layout_combined_subtitle">Combines movies and shows into two deduplicated rows ordered by newest</string>
+    <string name="sheets_channels_all_services_title">All streaming services</string>
+    <string name="sheets_channels_all_services_subtitle_all_on">New &amp; Trending, Top Movies, and Top Shows enabled across all 16 services</string>
+    <string name="sheets_channels_all_services_subtitle_combined_auto">None selected — Combined mode automatically loads all 16 services</string>
+    <string name="sheets_channels_all_services_subtitle_default">Turn on New &amp; Trending, Top Movies, and Top Shows for all 16 services</string>
+    <string name="sheets_channels_all_services_count">%1$d of %2$d</string>
+    <string name="sheets_channels_native_combined_note">Movie and show channels from installed apps are automatically included in the combined Movies and Shows rows.</string>
+    <string name="sheets_channels_show_all">Show All</string>
+    <plurals name="sheets_channels_show_all_movies">
+        <item quantity="one">%1$d movie</item>
+        <item quantity="other">%1$d movies</item>
+    </plurals>
+    <plurals name="sheets_channels_show_all_shows">
+        <item quantity="one">%1$d show</item>
+        <item quantity="other">%1$d shows</item>
+    </plurals>
+    <string name="catalog_screen_movies_title">Movies</string>
+    <string name="catalog_screen_shows_title">Shows</string>
+    <plurals name="catalog_screen_count_movies">
+        <item quantity="one">%1$d movie · Newest first</item>
+        <item quantity="other">%1$d movies · Newest first</item>
+    </plurals>
+    <plurals name="catalog_screen_count_shows">
+        <item quantity="one">%1$d show · Newest first</item>
+        <item quantity="other">%1$d shows · Newest first</item>
+    </plurals>
+    <plurals name="catalog_screen_filtered_movies">
+        <item quantity="one">%1$d of %2$d movie · %3$s</item>
+        <item quantity="other">%1$d of %2$d movies · %3$s</item>
+    </plurals>
+    <plurals name="catalog_screen_filtered_shows">
+        <item quantity="one">%1$d of %2$d show · %3$s</item>
+        <item quantity="other">%1$d of %2$d shows · %3$s</item>
+    </plurals>
+    <string name="catalog_screen_matching">%1$d of %2$d matching “%3$s”</string>
+    <string name="catalog_screen_no_match">Nothing matches “%1$s”</string>
+    <string name="catalog_screen_empty">No recommendations loaded yet</string>
+    <string name="catalog_screen_all_services">All services</string>
+    <string name="catalog_screen_filter_service_spoken">Service filter: %1$s. OK changes.</string>
+    <string name="catalog_screen_find">Search titles</string>
+    <string name="catalog_screen_hint">Select a title to open in Nuvio. Back closes.</string>
     <string name="sheets_channels_footnote">Apps decide what goes in their channels; Lounge only chooses which to show.</string>
 
     <!-- The Default home screen sheet: ways to make Lounge what the Home button opens. -->

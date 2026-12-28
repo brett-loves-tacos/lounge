@@ -23,8 +23,10 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import tv.lounge.core.CoreClient
 import tv.lounge.core.HomeSnapshot
 import tv.lounge.core.LayoutCommand
@@ -32,8 +34,13 @@ import tv.lounge.design.LoungeTheme
 import tv.lounge.design.Presence
 import tv.lounge.design.sounds
 import tv.lounge.platform.AndroidPlatform
+import tv.lounge.platform.NoStreamingCatalog
 import tv.lounge.platform.NotificationSource
 import tv.lounge.platform.Prefs
+import tv.lounge.platform.StreamingCatalogControl
+import tv.lounge.platform.StreamingMediaKind
+import tv.lounge.platform.TRAKT_PLUGIN_ID
+import tv.lounge.platform.traktWatchlistAction
 import tv.lounge.feature.home.about.AboutFact
 import tv.lounge.feature.home.about.AboutScreen
 import tv.lounge.feature.home.about.DonateScreen
@@ -56,6 +63,7 @@ import tv.lounge.feature.home.settings.SettingsSection
 import tv.lounge.feature.home.sheets.RightSheet
 import tv.lounge.feature.home.tv.GuideSheet
 import tv.lounge.feature.home.tv.SoundOutput
+import tv.lounge.feature.home.tv.StreamingCatalogScreen
 
 /**
  * Everything that opens over the home: the screensaver's preview, the sheets, the full pages,
@@ -74,6 +82,7 @@ internal fun HomeOverlays(
     power: tv.lounge.power.PowerSetup,
     updates: tv.lounge.update.UpdateManager,
     notifications: NotificationSource,
+    streamingCatalog: StreamingCatalogControl = NoStreamingCatalog,
     notices: StateFlow<NotificationsShown>,
     phoneText: PhoneText,
     speak: ((FocusRequester) -> Unit)?,
@@ -85,6 +94,7 @@ internal fun HomeOverlays(
     onSetupDone: () -> Unit,
 ) {
     val snapshot by snapshots
+    val combinedCatalog by streamingCatalog.combined.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val motion = LoungeTheme.motion
@@ -233,6 +243,7 @@ internal fun HomeOverlays(
                     soundOutput = { sound.value },
                     notices = notices,
                     notifications = notifications,
+                    streamingCatalog = streamingCatalog,
                     notificationIndex = { state.notificationIndex },
                     onNotificationIndex = { state.notificationIndex = it },
                     pluginSheetRow = { state.pluginSheetRows[it] },
@@ -394,7 +405,12 @@ internal fun HomeOverlays(
     Presence(menu) { ov, visibleState ->
         val pkg = ov.tile.id.removePrefix("app:")
         // Search keeps the home's row ids; hiding a row from there would be a surprise.
-        val homeRow = if (ov.under == Overlay.Search) null else snapshot.rows.firstOrNull { it.id == ov.rowId }
+        val homeRow = if (ov.under == Overlay.Search || ov.under is Overlay.StreamingCatalog) null else snapshot.rows.firstOrNull { it.id == ov.rowId }
+        val traktAction = remember(ov.tile.id, ov.tile.action) {
+            val uri = ov.tile.action.takeIf { it.startsWith("nuvio://") }
+                ?: streamingCatalog.resolvedNuvioUri(ov.tile.id)
+            traktWatchlistAction(ov.tile.id, uri)
+        }
         // The group whose row the tile sits in, where it sits in one.
         val group = homeRow?.let { groupOfRow(it.id) }
         fun moveTo(index: Int) = if (group != null) LayoutCommand.MoveInGroup(group, pkg, index.toUInt()) else LayoutCommand.MoveApp(pkg, index.toUInt())
@@ -483,6 +499,20 @@ internal fun HomeOverlays(
                 onForceStop = { extras.forceStop?.let { action -> scope.launch { home.say(forceStop(power, action, context.resources, ov.tile.title)) } } },
                 shortcuts = extras.shortcuts,
                 onShortcut = { shortcut -> if (!startShortcut(context, shortcut)) home.say(R.string.home_screen_error_other, shortcut.label) },
+                onAddToTraktWatchlist = traktAction?.let { action ->
+                    {
+                        scope.launch {
+                            withContext(Dispatchers.IO) { core.pluginSheetPress(TRAKT_PLUGIN_ID, action) }
+                                .onSuccess { done -> home.say(done.say ?: context.getString(R.string.tile_menu_trakt_added)) }
+                                .onFailure { e ->
+                                    val msg = (e as? tv.lounge.core.CoreException.Plugin)?.detail?.takeIf { it.isNotBlank() }
+                                        ?: e.message?.takeIf { it.isNotBlank() }
+                                        ?: context.getString(R.string.tile_menu_trakt_failed)
+                                    home.say(msg)
+                                }
+                        }
+                    }
+                },
                 onAdjust = {
                     ov.tile.more?.let { more ->
                         uiSounds?.open()
@@ -506,6 +536,31 @@ internal fun HomeOverlays(
                 }
             },
         )
+    }
+
+    val catalogOverlay = overlay as? Overlay.StreamingCatalog ?: menu?.under as? Overlay.StreamingCatalog
+    Presence(catalogOverlay) { ov, visibleState ->
+        CompositionLocalProvider(LocalPhoneText provides phoneText) {
+            StreamingCatalogScreen(
+                mediaKind = ov.mediaKind,
+                items = when (ov.mediaKind) {
+                    StreamingMediaKind.MOVIES -> combinedCatalog.movies
+                    StreamingMediaKind.SHOWS -> combinedCatalog.shows
+                },
+                visibleState = visibleState,
+                covered = overlay !is Overlay.StreamingCatalog,
+                heldTileId = { heldMenu()?.tile?.id },
+                onTileLongPress = { tile, bounds, fr -> home.openMenu(tile, "catalog", bounds, fr) },
+                onOpenItem = { item ->
+                    uiSounds?.open()
+                    scope.launch {
+                        runCatching { withContext(Dispatchers.IO) { platform.viewUri(item.intentUri) } }
+                            .onFailure { home.say(friendlyError(context.resources, it, item.title)) }
+                    }
+                },
+                onClose = { home.closeOverlay() },
+            )
+        }
     }
 
     Presence(if (overlay == Overlay.About) Unit else null) { _, visibleState ->

@@ -22,13 +22,21 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import tv.lounge.collector.inputs.InputsCollector
 import tv.lounge.collector.media.MediaSessionsCollector
 import tv.lounge.collector.media.NotificationFeed
 import tv.lounge.collector.media.settle
+import tv.lounge.collector.tvprovider.StreamingCatalogCollector
 import tv.lounge.collector.tvprovider.TvProviderCollector
+import tv.lounge.core.LayoutCommand
 import tv.lounge.core.Permissions
+import tv.lounge.platform.COMBINED_MOVIES_CHANNEL_ID
+import tv.lounge.platform.COMBINED_SHOWS_CHANNEL_ID
+import tv.lounge.platform.StreamingCatalogControl
+import tv.lounge.platform.StreamingCatalogSpecs
 import tv.lounge.platform.UiCommand
+import tv.lounge.platform.effectiveCatalogRegion
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -83,6 +91,7 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var updates: tv.lounge.update.UpdateManager
     @Inject lateinit var apps: AppsCollector
     @Inject lateinit var tvProvider: TvProviderCollector
+    @Inject lateinit var streamingCatalog: StreamingCatalogCollector
     @Inject lateinit var media: MediaSessionsCollector
     @Inject lateinit var inputs: InputsCollector
     @Inject lateinit var platform: AndroidPlatform
@@ -209,7 +218,16 @@ class MainActivity : ComponentActivity() {
                         tv.lounge.feature.home.LocalHolidayMarks provides uiPrefs.holidayMarks,
                         tv.lounge.feature.home.settings.LocalHoldWatch provides app.holds,
                     ) {
-                        HomeScreen(core = core, platform = platform, prefs = prefs, uiPrefs = uiPrefs, power = power, updates = updates, notifications = NotificationFeed)
+                        HomeScreen(
+                            core = core,
+                            platform = platform,
+                            prefs = prefs,
+                            uiPrefs = uiPrefs,
+                            power = power,
+                            updates = updates,
+                            notifications = NotificationFeed,
+                            streamingCatalog = streamingCatalogControl,
+                        )
                     }
                 }
             }
@@ -272,8 +290,60 @@ class MainActivity : ComponentActivity() {
                     .getOrNull()
             }.filterNotNull().distinctUntilChanged()
             val requests = combine(tvCollects.receiveAsFlow(), enabledChannels) { _, enabled -> enabled }
-            tvProvider.snapshots(requests).collect { records -> guarded("TV listings") { core.ingestPrograms(records) } }
+            tvProvider.snapshots(requests, streamingCatalog.items, prefs.combineStreamingCatalogs)
+                .collect { records -> guarded("TV listings") { core.ingestPrograms(records) } }
         }
+        lifecycleScope.launch(Dispatchers.IO) {
+            prefs.combineStreamingCatalogs.distinctUntilChanged().collect { combine ->
+                if (combine) {
+                    core.command(LayoutCommand.EnableChannel(COMBINED_MOVIES_CHANNEL_ID))
+                    core.command(LayoutCommand.EnableChannel(COMBINED_SHOWS_CHANNEL_ID))
+                }
+            }
+        }
+        lifecycleScope.launch(Dispatchers.IO) {
+            val seed = runCatching {
+                core.availableChannels().filter { it.enabled && it.id in StreamingCatalogSpecs.byId }.map { it.id }.toSet()
+            }.getOrDefault(emptySet())
+            if (seed.isNotEmpty()) prefs.addEnabledStreamingChannels(seed)
+        }
+        lifecycleScope.launch {
+            data class CatalogSyncInput(
+                val key: String,
+                val region: String,
+                val enabledIds: Set<Long>,
+                val combine: Boolean,
+                val force: Boolean,
+            )
+            var lastTick = 0L
+            combine(
+                prefs.tmdbApiKey,
+                prefs.tmdbRegion,
+                prefs.enabledStreamingChannels,
+                prefs.combineStreamingCatalogs,
+                catalogRefreshTicks.receiveAsFlow().onStart { emit(0L) },
+            ) { key, region, enabledIds, combine, tick ->
+                val force = tick != lastTick && tick > 0L
+                lastTick = tick
+                CatalogSyncInput(key, region, enabledIds, combine, force)
+            }.collectLatest { input ->
+                tvProvider.setTmdbApiKey(input.key)
+                if (input.key.isNotBlank()) collectTvNow()
+                streamingCatalog.sync(
+                    apiKey = input.key,
+                    region = effectiveCatalogRegion(input.region),
+                    enabledChannelIds = input.enabledIds,
+                    force = input.force,
+                    combineMode = input.combine,
+                )
+            }
+        }
+        lifecycleScope.launch(Dispatchers.IO) {
+            permissions.filterNotNull().map { it.tvListings }.distinctUntilChanged().collect { granted ->
+                if (granted) tvProvider.requestChannelInitialization()
+            }
+        }
+        collectTvNow()
         // The phone's d-pad, Back and Menu need Lounge in front or Power Setup, and the platform
         // refuses them with the reason when neither is there.
         platform.inFront = { lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) }
@@ -510,6 +580,20 @@ class MainActivity : ComponentActivity() {
     }
 
     private val tvCollects = Channel<Unit>(Channel.CONFLATED)
+    private val catalogRefreshTicks = Channel<Long>(Channel.CONFLATED)
+    private var catalogRefreshSeq = 0L
+    private val streamingCatalogControl: StreamingCatalogControl by lazy {
+        object : StreamingCatalogControl {
+            override val status = streamingCatalog.status
+            override val combined = tvProvider.combinedCatalog
+            override fun resolvedNuvioUri(itemId: String): String? = tvProvider.resolvedNuvioUri(itemId)
+            override fun refresh() {
+                lifecycleScope.launch(Dispatchers.IO) { tvProvider.requestChannelInitialization() }
+                catalogRefreshTicks.trySend(++catalogRefreshSeq)
+                collectTvNow()
+            }
+        }
+    }
     /** Counts the changes the TV provider has reported, and which count the listings were last read at, and when. */
     private val tvChanges = MutableStateFlow(0L)
     private var tvChangeRead = -1L
@@ -522,7 +606,6 @@ class MainActivity : ComponentActivity() {
     private var homeDrawn = false
 
     private fun collectTvNow() {
-        if (!tvProvider.hasPermission()) return
         tvCollects.trySend(Unit)
     }
 

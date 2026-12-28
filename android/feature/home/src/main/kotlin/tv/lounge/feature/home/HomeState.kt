@@ -60,6 +60,8 @@ sealed interface Overlay {
     /** Whether notifications show, and the apps left out of them. */
     data object NotificationSettings : Overlay
     data object Channels : Overlay
+    /** Full-screen grid of all combined streaming Movies or Shows. */
+    data class StreamingCatalog(val mediaKind: tv.lounge.platform.StreamingMediaKind) : Overlay
     /** The row editor: which rows show and in what order, and what is hidden. */
     data object Rows : Overlay
     /** The groups of apps the person made. With [app], OK puts that app in a group or takes it out. */
